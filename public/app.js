@@ -1,0 +1,307 @@
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+async function api(method, url, body) {
+  const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || 'Something went wrong.');
+  return json;
+}
+
+let state = null;
+let lastThread = '';
+
+// Only touch the DOM when the content changed, so polling never disturbs typing or scrolling.
+function setHtml(el, html) {
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+}
+
+async function refresh() {
+  state = await api('GET', '/api/state');
+  render();
+}
+
+const PAGES = ['overview', 'cards', 'questions', 'officers', 'settings'];
+function showPage() {
+  const page = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+  for (const p of PAGES) $('page-' + p).hidden = p !== page;
+  for (const a of document.querySelectorAll('[data-nav]')) {
+    if (a.dataset.nav === page) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+}
+
+function render() {
+  $('signin').hidden = state.signedIn;
+  $('app').hidden = !state.signedIn;
+  if (!state.signedIn) {
+    $('google-btn').hidden = !state.googleEnabled;
+    $('demo-btn').hidden = !state.demoLogin;
+    $('demo-btn').classList.toggle('primary', !state.googleEnabled);
+    $('signin-note').textContent = state.googleEnabled
+      ? 'Eutaktos can only open the files it creates in your Drive. It cannot see the rest.'
+      : 'Google sign-in is not connected on this computer yet. The demo chapter keeps its role cards in the app.';
+    return;
+  }
+  const ch = state.chapter;
+  if (document.activeElement !== $('chapter-name')) $('chapter-name').value = ch.name;
+  $('overview-title').textContent = ch.name;
+  $('side-chapter').textContent = ch.name;
+
+  const banner = $('banner');
+  banner.hidden = !ch.syncError;
+  if (ch.syncError) banner.textContent = `Eutaktos couldn't write to your Google Drive: ${ch.syncError}. Your answers are safe here and will be written on the next change.`;
+
+  showPage();
+  renderOverview();
+  renderCards();
+  renderQuestions();
+  renderPeople();
+  renderSettings();
+  renderPhone();
+}
+
+const phone = (p) => p.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const shortDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const isDemo = () => state.chapter.storage !== 'google';
+const seedLink = () => (isDemo() ? `<button class="link" data-seed>Load the demo officers and last year's treasurer card</button>` : '');
+
+function cardPill(c) {
+  if (c.filled >= c.total) return `<span class="pill ok">Complete · ${shortDate(c.updated)}</span>`;
+  if (c.filled > 0) return `<span class="pill part">${c.filled} of ${c.total} answers</span>`;
+  return '<span class="pill none">Not started</span>';
+}
+
+function waitingPill(q) {
+  const days = Math.floor((Date.now() - new Date(q.sent_at).getTime()) / 86400000);
+  return `<span class="pill none">Waiting · ${days < 1 ? 'today' : plural(days, 'day')}</span>`;
+}
+
+function waitingHtml() {
+  if (!state.waiting.length) return '<p class="empty">No questions are waiting.</p>';
+  return `<ul class="rows">${state.waiting.map((q) => `
+    <li><span class="grow">${esc(q.question)}<span class="meta"> · ${esc(q.role)}</span></span>${waitingPill(q)}</li>`).join('')}</ul>`;
+}
+
+function renderOverview() {
+  const ch = state.chapter;
+  const where = isDemo()
+    ? 'In the demo chapter, each card is a page in this app. With Google sign-in, each card is a Google Doc in the chapter\'s Drive.'
+    : 'Each card is a Google Doc in the chapter\'s Drive.';
+  setHtml($('overview-cards'), state.cards.length
+    ? `<ul class="rows">${state.cards.map((c) => `
+        <li><strong class="grow">${esc(c.role)}</strong>${cardPill(c)}<a href="${esc(c.url)}" target="_blank" rel="noopener">Open role card</a></li>`).join('')}</ul>
+       <p class="meta">${where}</p>`
+    : `<p class="empty">No role cards yet. A card is made for each role when you <a href="#officers">add your officers</a>.</p>${seedLink()}`);
+
+  setHtml($('overview-waiting'), waitingHtml());
+
+  const officers = state.people.filter((p) => !p.is_advisor).length;
+  const saved = state.savedThisTerm;
+  setHtml($('facts'), `
+    <div><dt>Chapter Google Drive</dt><dd>${isDemo() ? 'Not connected<span class="meta">Demo chapter</span>' : esc(ch.email)}</dd></div>
+    <div><dt>Your chapter's Eutaktos number</dt><dd>${state.eutaktosNumber ? esc(phone(state.eutaktosNumber)) : 'Demo phone'}<span class="meta">${plural(officers, 'officer')} on file</span></dd></div>
+    <div><dt>Answers saved this term</dt><dd>${saved.checkin + saved.advisor}<span class="meta">${saved.checkin} from check-ins, ${saved.advisor} from the advisor</span></dd></div>`);
+}
+
+function checkinLabel(c) {
+  if (!c.outgoing) return 'No outgoing officer';
+  if (!c.checkin) return `${esc(c.outgoing)} · check-in not sent`;
+  if (c.checkin.status === 'done') return `${esc(c.outgoing)} · finished`;
+  return `${esc(c.outgoing)} · on question ${c.checkin.at} of ${c.checkin.of}`;
+}
+
+function renderCards() {
+  const rows = state.cards.map((c) => `
+    <tr>
+      <td><strong>${esc(c.role)}</strong></td>
+      <td>${cardPill(c)}</td>
+      <td>${checkinLabel(c)}</td>
+      <td><div class="cell-actions"><a href="${esc(c.url)}" target="_blank" rel="noopener" class="nowrap">Open role card</a><button class="btn" data-questions="${esc(c.id)}" aria-label="Edit questions for ${esc(c.role)}">Edit questions</button></div></td>
+    </tr>`).join('');
+  setHtml($('cards'), state.cards.length
+    ? `<div class="table-scroll"><table class="list"><thead><tr><th>Role</th><th>Status</th><th>Outgoing officer</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>${state.chapter.folderUrl ? `<p><a href="${esc(state.chapter.folderUrl)}" target="_blank" rel="noopener">View in Drive</a></p>` : ''}`
+    : '<p class="empty">No role cards yet. A card is made for each role when you <a href="#officers">add your officers</a>.</p>');
+}
+
+function renderQuestions() {
+  setHtml($('waiting'), waitingHtml());
+  const rows = state.answers.map((a) => `
+    <tr><td class="nowrap">${fmtDate(a.date)}</td><td>${esc(a.question)}</td><td>${esc(a.answer)}</td><td>${esc(a.answered_by)}</td><td>${esc(a.category)}</td></tr>`).join('');
+  setHtml($('answers'), `${state.answers.length
+    ? `<div class="table-scroll"><table class="list top"><thead><tr><th>Date</th><th>Question</th><th>Answer</th><th>Answered by</th><th>Category</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<p class="empty">No saved answers yet.</p>'}
+    <p><a href="${esc(state.chapter.answersUrl)}" target="_blank" rel="noopener">Open the chapter answers sheet</a></p>`);
+}
+
+function renderPeople() {
+  const rows = state.people.map((p) => `
+    <tr>
+      <td><strong>${esc(p.name)}</strong></td>
+      <td>${esc(p.role)}${p.is_outgoing ? '<span class="meta"> · outgoing</span>' : ''}</td>
+      <td class="nowrap">${esc(phone(p.phone))}</td>
+      <td><div class="cell-actions"><button class="link" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">Remove officer</button></div></td>
+    </tr>`).join('');
+  setHtml($('people'), state.people.length
+    ? `<div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<p class="empty">No one yet. Add your officers and your graduate advisor below.</p>${seedLink()}`);
+}
+
+function renderSettings() {
+  const ch = state.chapter;
+  setHtml($('drive'), isDemo()
+    ? `<p>Not connected. This is the demo chapter, so role cards are pages in this app.</p>${state.googleEnabled ? '<p><a href="/auth/google">Sign in with the chapter\'s Google account</a></p>' : ''}`
+    : `<p>Connected as <strong>${esc(ch.email)}</strong>. Eutaktos can only open the files it creates in your Drive.</p>${ch.folderUrl ? `<p><a href="${esc(ch.folderUrl)}" target="_blank" rel="noopener">View in Drive</a></p>` : ''}`);
+
+  setHtml($('texting'), state.eutaktosNumber
+    ? `<p>Your chapter's Eutaktos number is <strong>${esc(phone(state.eutaktosNumber))}</strong>. Officers text it any question about their role.</p>`
+    : '<p>Texting happens in the demo phone on this page. Real texting turns on when the carrier approves our number.</p>');
+
+  let pay;
+  if (ch.paid) pay = '<p><span class="pill ok">Paid</span></p><p>Your chapter is a founding chapter for the spring 2027 term.</p>';
+  else if (state.stripeLink) pay = `<p>$50 for the spring 2027 term. This is the founding-chapter price.</p><div class="actions"><a class="btn primary" href="${esc(state.stripeLink)}" target="_blank" rel="noopener">Pay $50</a></div>`;
+  else pay = '<p>$50 for the spring 2027 term. This is the founding-chapter price.</p><p class="meta">Card payment is not connected on this computer yet.</p>';
+  setHtml($('pay'), pay);
+}
+
+// ---------- In-app phone ----------
+
+function renderPhone() {
+  const show = state.provider === 'inapp' && state.people.length > 0;
+  $('phone-wrap').hidden = !show;
+  if (!show) return;
+  const who = $('phone-who');
+  const options = state.people.map((p) => `<option value="${esc(p.phone)}">${esc(p.name)} · ${esc(p.role)}${p.is_outgoing ? ' (outgoing)' : ''}</option>`).join('');
+  if (who.dataset.html !== options) {
+    const keep = who.value;
+    who.innerHTML = options;
+    who.dataset.html = options;
+    if ([...who.options].some((o) => o.value === keep)) who.value = keep;
+    pollThread();
+  }
+}
+
+function linkify(text) {
+  return esc(text).replace(/https?:\/\/[^\s<]*[^\s<.,;:!?)]/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+}
+
+function showThread(messages) {
+  const key = $('phone-who').value + JSON.stringify(messages);
+  if (key === lastThread) return;
+  lastThread = key;
+  const el = $('thread');
+  el.innerHTML = messages.length
+    ? messages.map((m) => `<div class="bubble ${m.dir}">${linkify(m.body)}</div>`).join('')
+    : '<p class="thread-empty">No messages yet.</p>';
+  el.scrollTop = el.scrollHeight;
+}
+
+async function pollThread() {
+  const phone = $('phone-who').value;
+  if (!state?.signedIn || state.provider !== 'inapp' || !phone) return;
+  try {
+    const { messages } = await api('GET', '/api/phone/thread?phone=' + encodeURIComponent(phone));
+    if ($('phone-who').value === phone) showThread(messages);
+  } catch {}
+}
+
+async function sendText() {
+  const box = $('phone-text');
+  const text = box.value.trim();
+  const phone = $('phone-who').value;
+  if (!text || !phone) return;
+  box.value = '';
+  const { messages } = await api('POST', '/api/phone/send', { phone, text });
+  if ($('phone-who').value === phone) showThread(messages);
+  refresh();
+}
+
+// ---------- Events ----------
+
+$('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); refresh(); };
+$('signout').onclick = async () => { await api('POST', '/auth/signout'); refresh(); };
+
+$('chapter-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('chapter-name').value.trim();
+  if (!name) return;
+  await api('POST', '/api/chapter', { name });
+  $('chapter-name').blur();
+  $('chapter-note').textContent = 'Chapter name saved.';
+  refresh();
+};
+window.addEventListener('hashchange', () => { if (state?.signedIn) showPage(); });
+
+const personForm = $('person-form');
+personForm.is_advisor.onchange = () => {
+  const adv = personForm.is_advisor.checked;
+  personForm.role.disabled = adv;
+  personForm.is_outgoing.disabled = adv;
+  if (adv) { personForm.role.value = ''; personForm.is_outgoing.checked = false; }
+};
+personForm.onsubmit = async (e) => {
+  e.preventDefault();
+  $('person-error').textContent = '';
+  try {
+    await api('POST', '/api/people', {
+      name: personForm.name.value, role: personForm.role.value, phone: personForm.phone.value,
+      is_outgoing: personForm.is_outgoing.checked, is_advisor: personForm.is_advisor.checked,
+    });
+    personForm.reset();
+    personForm.is_advisor.onchange();
+    personForm.name.focus();
+    refresh();
+  } catch (err) { $('person-error').textContent = err.message; }
+};
+
+document.addEventListener('click', async (e) => {
+  const remove = e.target.closest('[data-remove]');
+  if (remove) { await api('DELETE', '/api/people/' + remove.dataset.remove); refresh(); }
+  if (e.target.closest('[data-seed]')) { await api('POST', '/api/demo/seed'); refresh(); }
+});
+
+$('start-checkin').onclick = async () => {
+  const note = $('checkin-note');
+  note.className = 'meta';
+  try {
+    const { started } = await api('POST', '/api/checkin/start');
+    note.textContent = `Sent to ${plural(started, 'outgoing officer')}.`;
+    await refresh();
+    const first = state.people.find((p) => p.is_outgoing);
+    if (first && state.provider === 'inapp') { $('phone-who').value = first.phone; pollThread(); }
+  } catch (err) { note.textContent = err.message; note.className = 'error'; }
+};
+
+let editing = null;
+$('cards').onclick = (e) => {
+  const id = e.target.closest('[data-questions]')?.dataset.questions;
+  if (!id) return;
+  editing = state.cards.find((c) => c.id === id);
+  $('q-title').textContent = `${editing.role} check-in questions`;
+  $('q-error').textContent = '';
+  $('q-fields').innerHTML = state.sectionTitles.map((t, i) => `
+    <label>${esc(t)}<textarea name="q${i}" rows="2" maxlength="300">${esc(editing.questions[i])}</textarea></label>`).join('');
+  $('q-dialog').showModal();
+};
+$('q-cancel').onclick = () => $('q-dialog').close();
+$('q-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const questions = state.sectionTitles.map((_, i) => $('q-form').elements['q' + i].value);
+  try {
+    await api('POST', `/api/cards/${editing.id}/questions`, { questions });
+    $('q-dialog').close();
+    refresh();
+  } catch (err) { $('q-error').textContent = err.message; }
+};
+
+$('phone-who').onchange = () => { lastThread = ''; $('thread').innerHTML = ''; pollThread(); };
+$('phone-form').onsubmit = (e) => { e.preventDefault(); sendText(); };
+$('phone-text').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); }
+};
+
+refresh();
+setInterval(() => { if (!document.hidden && !$('q-dialog').open) refresh().catch(() => {}); }, 3000);
+setInterval(() => { if (!document.hidden) pollThread(); }, 1200);

@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eutaktos</title>
+  <link rel="icon" href="/brand/Eutaktos%20icon%20-%20pink.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=GFS+Didot&family=Lora:wght@400..700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<!-- Signed out -->
+<div id="signin" class="signin" hidden>
+  <header class="signin-band">
+    <p class="wordmark big"><span class="mark" aria-hidden="true">Ε</span>Eutaktos</p>
+  </header>
+  <main class="signin-body">
+    <h1>What your officers know shouldn't graduate with them.</h1>
+    <div class="callout">
+      <p><strong>What it is.</strong> A handoff app for chapter officers. Outgoing officers answer five questions by text. Their answers become role cards in your chapter's Google Drive. Next year's officers text a question and get the saved answer back.</p>
+    </div>
+    <div class="actions">
+      <a id="google-btn" class="btn primary" href="/auth/google" hidden>Sign in with the chapter's Google account</a>
+      <button id="demo-btn" class="btn" hidden>Open the demo chapter</button>
+    </div>
+    <p class="meta">Eutaktos only saves what you write. It never reads your group chats.</p>
+    <p id="signin-note" class="meta"></p>
+  </main>
+</div>
+
+<!-- Signed in -->
+<div id="app" class="app" hidden>
+  <nav class="side" aria-label="Main">
+    <p class="wordmark"><span class="mark" aria-hidden="true">Ε</span>Eutaktos</p>
+    <ul class="nav">
+      <li><a href="#overview" data-nav="overview">Overview</a></li>
+      <li><a href="#cards" data-nav="cards">Role cards</a></li>
+      <li><a href="#questions" data-nav="questions">Questions</a></li>
+      <li><a href="#officers" data-nav="officers">Officers</a></li>
+      <li><a href="#settings" data-nav="settings">Settings</a></li>
+    </ul>
+    <div class="side-foot">
+      <p id="side-chapter" class="meta"></p>
+      <button id="signout" class="link">Sign out</button>
+    </div>
+  </nav>
+
+  <main class="main">
+    <div id="banner" class="banner" role="alert" hidden></div>
+
+    <!-- Overview -->
+    <section id="page-overview" class="page" hidden>
+      <h1 id="overview-title">Overview</h1>
+
+      <section class="card">
+        <h2>End-of-term check-in</h2>
+        <p>Sends each outgoing officer five questions by text. Each reply goes into their role card with its date.</p>
+        <div class="actions">
+          <button id="start-checkin" class="btn primary">Start check-in</button>
+          <span id="checkin-note" class="meta" role="status"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Role cards</h2>
+        <div id="overview-cards"></div>
+      </section>
+
+      <section class="card">
+        <h2>Waiting for the advisor</h2>
+        <div id="overview-waiting"></div>
+      </section>
+
+      <dl id="facts" class="facts"></dl>
+    </section>
+
+    <!-- Role cards -->
+    <section id="page-cards" class="page" hidden>
+      <h1>Role cards</h1>
+      <p class="lede">One card per role, written by the officer who held it. You can change the five check-in questions for any role.</p>
+      <section class="card">
+        <div id="cards"></div>
+      </section>
+    </section>
+
+    <!-- Questions -->
+    <section id="page-questions" class="page" hidden>
+      <h1>Questions</h1>
+      <p class="lede">When an officer texts a question with no saved answer, it goes to the graduate advisor. The reply is saved here for the next person who asks.</p>
+      <section class="card">
+        <h2>Waiting for the advisor</h2>
+        <div id="waiting"></div>
+      </section>
+      <section class="card">
+        <h2>Saved answers</h2>
+        <div id="answers"></div>
+      </section>
+    </section>
+
+    <!-- Officers -->
+    <section id="page-officers" class="page" hidden>
+      <h1>Officers</h1>
+      <p class="lede">Each person gets a welcome text. Mark officers who leave at the end of this term as outgoing. They are the ones who get the check-in.</p>
+      <section class="card">
+        <div id="people"></div>
+      </section>
+      <section class="card">
+        <h2>Add an officer</h2>
+        <form id="person-form" class="person-form">
+          <label>Name<input name="name" required maxlength="80" autocomplete="off"></label>
+          <label>Role<input name="role" list="roles" maxlength="60" autocomplete="off"></label>
+          <label>Phone<input name="phone" required inputmode="tel" autocomplete="off"></label>
+          <label class="check"><input type="checkbox" name="is_outgoing">Outgoing this term</label>
+          <label class="check"><input type="checkbox" name="is_advisor">Graduate advisor</label>
+          <button class="btn primary">Add officer</button>
+          <datalist id="roles">
+            <option>President</option><option>Vice President</option><option>Treasurer</option><option>Secretary</option>
+            <option>Membership Chair</option><option>Social Chair</option><option>Community Service Chair</option><option>Tech Chair</option>
+          </datalist>
+        </form>
+        <p id="person-error" class="error" role="alert"></p>
+      </section>
+    </section>
+
+    <!-- Settings -->
+    <section id="page-settings" class="page" hidden>
+      <h1>Settings</h1>
+      <section class="card">
+        <h2>Chapter</h2>
+        <form id="chapter-form" class="inline-form">
+          <label>Chapter name<input id="chapter-name" name="name" autocomplete="off" maxlength="80" required></label>
+          <button class="btn">Save chapter name</button>
+          <span id="chapter-note" class="meta" role="status"></span>
+        </form>
+      </section>
+      <section class="card">
+        <h2>Chapter Google Drive</h2>
+        <div id="drive"></div>
+      </section>
+      <section class="card">
+        <h2>Texting</h2>
+        <div id="texting"></div>
+      </section>
+      <section class="card">
+        <h2>Founding chapter</h2>
+        <div id="pay"></div>
+      </section>
+    </section>
+  </main>
+
+  <aside id="phone-wrap" class="phone-wrap" hidden>
+    <label class="phone-pick">Whose phone
+      <select id="phone-who"></select>
+    </label>
+    <div class="phone">
+      <div class="phone-head">
+        <span class="avatar" role="img" aria-label="Eutaktos">Ε</span>
+        <span class="phone-name">Chapter Eutaktos</span>
+      </div>
+      <div id="thread" class="thread" aria-live="polite"></div>
+      <form id="phone-form" class="phone-form">
+        <label class="sr" for="phone-text">Text message</label>
+        <textarea id="phone-text" rows="1" placeholder="Text message" maxlength="1600"></textarea>
+        <button class="btn primary send">Send</button>
+      </form>
+    </div>
+    <p class="meta phone-caption">This phone is part of the demo. Real texting turns on when the carrier approves our number.</p>
+  </aside>
+</div>
+
+<dialog id="q-dialog">
+  <form id="q-form" method="dialog">
+    <h2 id="q-title"></h2>
+    <p class="meta">Change the wording, or clear a box to skip that question for this role.</p>
+    <div id="q-fields"></div>
+    <p id="q-error" class="error" role="alert"></p>
+    <div class="actions end">
+      <button type="button" id="q-cancel" class="btn">Cancel</button>
+      <button id="q-save" class="btn primary" value="save">Save questions</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/app.js"></script>
+</body>
+</html>
