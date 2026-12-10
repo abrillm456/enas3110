@@ -3,11 +3,17 @@
 import { get, run } from './db.js';
 import { ensureCard, syncCard } from './drive.js';
 
-export const DEMO_PEOPLE = [
-  { name: 'Maria Santos', role: 'Treasurer', phone: '+12035550101', is_outgoing: 1, is_advisor: 0 },
-  { name: 'Dani Okafor', role: 'Treasurer', phone: '+12035550102', is_outgoing: 0, is_advisor: 0 },
-  { name: 'Dr. Simone Ellis', role: 'Graduate advisor', phone: '+12035550103', is_outgoing: 0, is_advisor: 1 },
-];
+// Every visitor gets their own demo chapter, so each chapter's demo officers
+// need their own numbers. These are never texted: the demo officers can only be
+// loaded while the in-app phone is on.
+export function demoPeople(ch) {
+  const phone = (i) => `+1203555${String(101 + (ch.id - 1) * 3 + i).padStart(4, '0')}`;
+  return [
+    { name: 'Maria Santos', role: 'Treasurer', phone: phone(0), is_outgoing: 1, is_advisor: 0 },
+    { name: 'Dani Okafor', role: 'Treasurer', phone: phone(1), is_outgoing: 0, is_advisor: 0 },
+    { name: 'Dr. Simone Ellis', role: 'Graduate advisor', phone: phone(2), is_outgoing: 0, is_advisor: 1 },
+  ];
+}
 
 // Last year's treasurer card, so there is something to find before the check-in.
 const TREASURER_CARD = [
@@ -20,7 +26,7 @@ const TREASURER_CARD = [
 const CARD_DATE = '2026-05-08';
 
 export async function seedDemo(ch) {
-  for (const p of DEMO_PEOPLE) {
+  for (const p of demoPeople(ch)) {
     if (get('SELECT 1 AS x FROM people WHERE phone = ?', p.phone)) continue;
     run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing);
   }

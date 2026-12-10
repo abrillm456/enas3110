@@ -2,12 +2,16 @@
 // (welcome, check-in). Works the same for the in-app phone and real SMS.
 import { get, all, run, cardQuestions } from './db.js';
 import { sendMessage, recordIncoming } from './messaging.js';
-import { ensureCard, syncCard, saveAnswer, cardUrl } from './drive.js';
+import { ensureCard, syncCard, saveAnswer, cardUrl, pullCard, pullFromDrive } from './drive.js';
 import { search, categorize } from './search.js';
 import { today, fmtMonthYear, normalizePhone } from './util.js';
 
 const chapterOf = (person) => get('SELECT * FROM chapters WHERE id = ?', person.chapter_id);
-const firstName = (p) => p.name.trim().split(/\s+/)[0];
+// "Maria Santos" -> "Maria"; "Dr. Simone Ellis" -> "Dr. Ellis".
+function firstName(p) {
+  const parts = p.name.trim().split(/\s+/);
+  return /^(dr|prof|mr|mrs|ms|mx|rev)\.?$/i.test(parts[0]) && parts.length > 1 ? `${parts[0]} ${parts.at(-1)}` : parts[0];
+}
 const roleName = (role) => role.toLowerCase();
 const sentence = (text) => (/[.!?]$/.test(text.trim()) ? text.trim() : text.trim() + '.');
 const COUNT = ['No', 'One', 'Two', 'Three', 'Four', 'Five'];
@@ -93,6 +97,8 @@ async function checkinAnswer(person, checkin, body) {
     return sendMessage(person.phone, "I didn't save that, because it looks like it has a password in it. Say where the login is kept instead, like \"in the chapter password manager.\"\n\n" + askText(questions, checkin.q_index));
   }
 
+  // Pick up edits made in the Google Doc first, so writing this answer doesn't undo them.
+  await pullCard(ch, card);
   const date = today();
   run(
     'INSERT INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, idx) DO UPDATE SET answer = excluded.answer, date = excluded.date',
@@ -121,6 +127,7 @@ function twoYearsAgo() {
 
 async function question(person, body) {
   const ch = chapterOf(person);
+  await pullFromDrive(ch);
   const hit = search(ch, body, person.role);
   if (hit) {
     const from = hit.kind === 'card'

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chapter Eutaktos</title>
+  <link rel="icon" href="/brand/Eutaktos%20icon%20-%20pink.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=GFS+Didot&family=Lora:wght@400..700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="text-page">
+<main class="phone">
+  <div class="phone-head">
+    <span class="avatar" role="img" aria-label="Eutaktos">Ε</span>
+    <span class="phone-name">Chapter Eutaktos</span>
+    <span id="who" class="phone-who"></span>
+  </div>
+
+  <!-- No number yet: ask whose phone this is -->
+  <form id="open-form" class="text-open" hidden>
+    <p>This page stands in for your phone while real texting is being set up. Enter the phone number your chapter has for you.</p>
+    <label>Your phone number<input id="open-phone" inputmode="tel" autocomplete="tel" required></label>
+    <button class="btn primary">Open my texts</button>
+    <p id="open-error" class="error" role="alert"></p>
+  </form>
+
+  <div id="thread" class="thread" aria-live="polite" hidden></div>
+  <form id="phone-form" class="phone-form" hidden>
+    <label class="sr" for="phone-text">Text message</label>
+    <textarea id="phone-text" rows="1" placeholder="Text message" maxlength="1600"></textarea>
+    <button class="btn primary send">Send</button>
+  </form>
+</main>
+<script src="/text.js"></script>
+</body>
+</html>

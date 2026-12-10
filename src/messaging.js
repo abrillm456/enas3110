@@ -20,6 +20,7 @@ function record(phone, dir, body) {
 }
 
 export const thread = (phone) => threads.get(phone) || [];
+export const clearThread = (phone) => threads.delete(phone);
 export const recordIncoming = (phone, body) => provider === 'inapp' && record(phone, 'in', body);
 
 export async function sendMessage(to, text) {

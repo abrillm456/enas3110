@@ -12,6 +12,11 @@
 </head>
 <body>
 
+<!-- Opening screen: the logo on pink, which fades into the sign-in page -->
+<div id="splash" class="splash">
+  <p class="wordmark splash-mark"><span class="mark" aria-hidden="true">Ε</span>Eutaktos</p>
+</div>
+
 <!-- Signed out -->
 <div id="signin" class="signin" hidden>
   <header class="signin-band">
@@ -54,6 +59,17 @@
     <!-- Overview -->
     <section id="page-overview" class="page" hidden>
       <h1 id="overview-title">Overview</h1>
+
+      <div id="try-it" class="callout" hidden>
+        <p><strong>Try it.</strong> This demo chapter is yours alone. No real texts are sent. The phone on this page stands in for texting.</p>
+        <ol>
+          <li id="try-load"><button class="link" data-seed>Load the demo officers and last year's treasurer card</button></li>
+          <li>Click <strong>Start check-in</strong>, then answer a question or two as Maria, the outgoing treasurer.</li>
+          <li>Switch the phone to Dani, the new treasurer, and send: where are last year's reimbursements?</li>
+          <li>As Dani, send: do we need insurance for the step show? Then switch the phone to Dr. Ellis and answer it.</li>
+          <li>Go to <a href="#officers">Officers</a> and add yourself. Your welcome text shows in the phone.</li>
+        </ol>
+      </div>
 
       <section class="card">
         <h2>End-of-term check-in</h2>
@@ -103,7 +119,7 @@
     <!-- Officers -->
     <section id="page-officers" class="page" hidden>
       <h1>Officers</h1>
-      <p class="lede">Each person gets a welcome text. Mark officers who leave at the end of this term as outgoing. They are the ones who get the check-in.</p>
+      <p class="lede">Each person gets a welcome text. Outgoing officers leave at the end of this term and get the check-in. Incoming officers take over the role and get its role card.</p>
       <section class="card">
         <div id="people"></div>
       </section>
@@ -113,8 +129,12 @@
           <label>Name<input name="name" required maxlength="80" autocomplete="off"></label>
           <label>Role<input name="role" list="roles" maxlength="60" autocomplete="off"></label>
           <label>Phone<input name="phone" required inputmode="tel" autocomplete="off"></label>
-          <label class="check"><input type="checkbox" name="is_outgoing">Outgoing this term</label>
-          <label class="check"><input type="checkbox" name="is_advisor">Graduate advisor</label>
+          <fieldset class="choice">
+            <legend>This person is</legend>
+            <label class="check"><input type="radio" name="kind" value="incoming" required>An incoming officer</label>
+            <label class="check"><input type="radio" name="kind" value="outgoing">An outgoing officer</label>
+            <label class="check"><input type="radio" name="kind" value="advisor">The graduate advisor</label>
+          </fieldset>
           <button class="btn primary">Add officer</button>
           <datalist id="roles">
             <option>President</option><option>Vice President</option><option>Treasurer</option><option>Secretary</option>
@@ -180,6 +200,18 @@
     <div class="actions end">
       <button type="button" id="q-cancel" class="btn">Cancel</button>
       <button id="q-save" class="btn primary" value="save">Save questions</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="del-dialog">
+  <form id="del-form" method="dialog">
+    <h2 id="del-title"></h2>
+    <p id="del-text"></p>
+    <p id="del-error" class="error" role="alert"></p>
+    <div class="actions end">
+      <button type="button" id="del-cancel" class="btn">Cancel</button>
+      <button class="btn primary">Delete role card</button>
     </div>
   </form>
 </dialog>

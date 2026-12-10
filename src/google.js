@@ -31,7 +31,11 @@ async function tokenRequest(params) {
 export async function exchangeCode(code) {
   const t = await tokenRequest({ code, grant_type: 'authorization_code', redirect_uri: redirectUri() });
   const claims = JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString());
-  return { email: claims.email, access_token: t.access_token, refresh_token: t.refresh_token, expiry: Date.now() + t.expires_in * 1000 };
+  return {
+    email: claims.email, access_token: t.access_token, refresh_token: t.refresh_token, expiry: Date.now() + t.expires_in * 1000,
+    // Google lets a person untick the Drive permission on its sign-in screen.
+    driveAllowed: String(t.scope || '').split(' ').includes('https://www.googleapis.com/auth/drive.file'),
+  };
 }
 
 async function accessToken(ch) {
@@ -68,6 +72,24 @@ export async function createSheet(ch, name, folder, header) {
 
 export const appendRow = (ch, sheetId, row) =>
   api(ch, 'POST', `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/A1:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: [row] });
+
+/** Move a file the app created to the Drive trash. Google keeps it there for 30 days. */
+export const trashFile = (ch, fileId) =>
+  api(ch, 'PATCH', `https://www.googleapis.com/drive/v3/files/${fileId}`, { trashed: true });
+
+/** A role card's paragraphs as plain text, top to bottom. */
+export async function readDoc(ch, docId) {
+  const doc = await api(ch, 'GET', `https://docs.googleapis.com/v1/documents/${docId}?fields=body(content(paragraph(elements(textRun(content)))))`);
+  return (doc.body?.content || [])
+    .filter((c) => c.paragraph)
+    .map((c) => (c.paragraph.elements || []).map((e) => e.textRun?.content || '').join('').replace(/\n$/, ''));
+}
+
+/** Every row under the header of the Chapter answers sheet. */
+export async function readRows(ch, sheetId) {
+  const res = await api(ch, 'GET', `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/A2:H`);
+  return res.values || [];
+}
 
 /**
  * Rewrite a role card. `blocks` is [{ text, style }] where style is
