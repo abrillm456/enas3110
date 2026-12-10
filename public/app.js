@@ -21,6 +21,18 @@ async function refresh() {
   render();
 }
 
+// The pink opening screen: shown for a moment before the sign-in page, then
+// faded away. Someone who is already signed in goes straight to the app.
+function endSplash() {
+  const splash = $('splash');
+  if (!splash) return;
+  if (state?.signedIn) return splash.remove();
+  setTimeout(() => {
+    splash.classList.add('leaving');
+    setTimeout(() => splash.remove(), 700);
+  }, 900);
+}
+
 const PAGES = ['overview', 'cards', 'questions', 'officers', 'settings'];
 function showPage() {
   const page = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
@@ -46,7 +58,12 @@ function render() {
     $('google-btn').hidden = !state.googleEnabled;
     $('demo-btn').hidden = !state.demoLogin;
     $('demo-btn').classList.toggle('primary', !state.googleEnabled);
-    $('signin-note').textContent = state.googleEnabled
+    const problem = new URLSearchParams(location.search).get('error');
+    $('signin-note').className = problem ? 'error' : 'meta';
+    $('signin-note').textContent = problem === 'drive'
+      ? 'Eutaktos needs permission to create files in your Google Drive. Sign in again and tick the box next to "See, edit, create, and delete only the specific Google Drive files you use with this app."'
+      : problem === 'signin' ? 'The sign-in did not finish. Try again.'
+      : state.googleEnabled
       ? 'Eutaktos can only open the files it creates in your Drive. It cannot see the rest.'
       : 'Google sign-in is not connected on this computer yet. The demo chapter keeps its role cards in the app.';
     return;
@@ -97,7 +114,7 @@ function renderOverview() {
     ? `<ul class="rows">${state.cards.map((c) => `
         <li><strong class="grow">${esc(c.role)}</strong>${cardPill(c)}<a href="${esc(c.url)}" target="_blank" rel="noopener">Open role card</a></li>`).join('')}</ul>
        <p class="meta">${where}</p>`
-    : `<p class="empty">No role cards yet. A card is made for each role when you <a href="#officers">add your officers</a>.</p>`);
+    : `<p class="empty">No role cards yet. A card is made for each role when you <a href="#officers">add your officers</a>.</p>${isDemo() ? '' : seedLink()}`);
 
   setHtml($('overview-waiting'), waitingHtml());
 
@@ -122,7 +139,7 @@ function renderCards() {
       <td><strong>${esc(c.role)}</strong></td>
       <td>${cardPill(c)}</td>
       <td>${checkinLabel(c)}</td>
-      <td><div class="cell-actions"><a href="${esc(c.url)}" target="_blank" rel="noopener" class="nowrap">Open role card</a><button class="btn" data-questions="${esc(c.id)}" aria-label="Edit questions for ${esc(c.role)}">Edit questions</button></div></td>
+      <td><div class="cell-actions"><a href="${esc(c.url)}" target="_blank" rel="noopener" class="nowrap">Open role card</a><button class="btn" data-questions="${esc(c.id)}" aria-label="Edit questions for ${esc(c.role)}">Edit questions</button><button class="link nowrap" data-delete-card="${esc(c.id)}" aria-label="Delete the ${esc(c.role)} role card">Delete role card</button></div></td>
     </tr>`).join('');
   setHtml($('cards'), state.cards.length
     ? `<div class="table-scroll"><table class="list"><thead><tr><th>Role</th><th>Status</th><th>Outgoing officer</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>${state.chapter.folderUrl ? `<p><a href="${esc(state.chapter.folderUrl)}" target="_blank" rel="noopener">View in Drive</a></p>` : ''}`
@@ -143,7 +160,10 @@ function renderPeople() {
   const rows = state.people.map((p) => `
     <tr>
       <td><strong>${esc(p.name)}</strong></td>
-      <td>${esc(p.role)}${p.is_outgoing ? '<span class="meta"> · outgoing</span>' : ''}</td>
+      <td>${esc(p.role)}</td>
+      <td>${p.is_advisor ? '' : `<select data-status="${p.id}" aria-label="Status for ${esc(p.name)}">
+        <option value="incoming"${p.is_outgoing ? '' : ' selected'}>Incoming</option>
+        <option value="outgoing"${p.is_outgoing ? ' selected' : ''}>Outgoing</option></select>`}</td>
       <td class="nowrap">${esc(phone(p.phone))}</td>
       <td><div class="cell-actions">
         ${demoPhone() ? `<a href="/text?phone=${encodeURIComponent(p.phone)}" data-texts="${p.id}" aria-label="Open texts for ${esc(p.name)} in a new window" class="nowrap">Open texts</a>` : ''}
@@ -151,7 +171,7 @@ function renderPeople() {
       </div></td>
     </tr>`).join('');
   setHtml($('people'), state.people.length
-    ? `<div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    ? `<div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Phone</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
     : `<p class="empty">No one yet. Add your officers and your graduate advisor below.</p>${seedLink()}`);
 }
 
@@ -250,27 +270,35 @@ $('phone-text').onkeydown = (e) => {
 const openTexts = (number, id) => window.open('/text?phone=' + encodeURIComponent(number), 'texts-' + id, 'popup,width=400,height=700');
 
 const personForm = $('person-form');
-personForm.is_advisor.onchange = () => {
-  const adv = personForm.is_advisor.checked;
+// The advisor has no officer role, so the Role box is off for them.
+const kindChanged = () => {
+  const adv = personForm.kind.value === 'advisor';
   personForm.role.disabled = adv;
-  personForm.is_outgoing.disabled = adv;
-  if (adv) { personForm.role.value = ''; personForm.is_outgoing.checked = false; }
+  if (adv) personForm.role.value = '';
 };
+personForm.onchange = kindChanged;
 personForm.onsubmit = async (e) => {
   e.preventDefault();
   $('person-error').textContent = '';
   try {
     const added = await api('POST', '/api/people', {
       name: personForm.name.value, role: personForm.role.value, phone: personForm.phone.value,
-      is_outgoing: personForm.is_outgoing.checked, is_advisor: personForm.is_advisor.checked,
+      is_outgoing: personForm.kind.value === 'outgoing', is_advisor: personForm.kind.value === 'advisor',
     });
     personForm.reset();
-    personForm.is_advisor.onchange();
+    kindChanged();
     personForm.name.focus();
     await refresh();
     // Show the new person's phone, so their welcome text is on screen straight away.
     if (demoPhone()) { $('phone-who').value = added.phone; lastThread = ''; pollThread(); }
   } catch (err) { $('person-error').textContent = err.message; }
+};
+
+$('people').onchange = async (e) => {
+  const id = e.target.dataset.status;
+  if (!id) return;
+  await api('POST', `/api/people/${id}/status`, { is_outgoing: e.target.value === 'outgoing' });
+  refresh();
 };
 
 document.addEventListener('click', async (e) => {
@@ -297,8 +325,31 @@ $('start-checkin').onclick = async () => {
   } catch (err) { note.textContent = err.message; note.className = 'error'; }
 };
 
+let deleting = null;
+$('del-cancel').onclick = () => $('del-dialog').close();
+$('del-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api('DELETE', '/api/cards/' + deleting.id);
+    $('del-dialog').close();
+    refresh();
+  } catch (err) { $('del-error').textContent = err.message; }
+};
+
 let editing = null;
 $('cards').onclick = (e) => {
+  const del = e.target.closest('[data-delete-card]')?.dataset.deleteCard;
+  if (del) {
+    deleting = state.cards.find((c) => c.id === del);
+    const holders = state.people.filter((p) => !p.is_advisor && p.role.toLowerCase() === deleting.role.toLowerCase()).length;
+    $('del-title').textContent = `Delete the ${deleting.role} role card?`;
+    $('del-text').textContent = `Its ${plural(deleting.filled, 'answer')} will be removed from Eutaktos.`
+      + (isDemo() ? '' : ' The Google Doc moves to your Drive trash, where Google keeps it for 30 days.')
+      + (holders ? ` ${plural(holders, 'officer')} still ${holders === 1 ? 'has' : 'have'} this role, so a new empty card is made at the next check-in.` : '');
+    $('del-error').textContent = '';
+    $('del-dialog').showModal();
+    return;
+  }
   const id = e.target.closest('[data-questions]')?.dataset.questions;
   if (!id) return;
   editing = state.cards.find((c) => c.id === id);
@@ -319,6 +370,6 @@ $('q-form').onsubmit = async (e) => {
   } catch (err) { $('q-error').textContent = err.message; }
 };
 
-refresh();
-setInterval(() => { if (!document.hidden && !$('q-dialog').open) refresh().catch(() => {}); }, 3000);
+refresh().finally(endSplash);
+setInterval(() => { if (!document.hidden && !$('q-dialog').open && !$('del-dialog').open) refresh().catch(() => {}); }, 3000);
 setInterval(() => { if (!document.hidden) pollThread(); }, 1200);

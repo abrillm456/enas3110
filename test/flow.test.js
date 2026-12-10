@@ -104,3 +104,10 @@ test('unknown numbers get a polite refusal', async () => {
   await handleIncoming('+12035559999', 'hello?');
   assert.match(last('+12035559999'), /isn't registered/);
 });
+
+test('a title is not used as a first name', async () => {
+  const { ch } = await demoChapter();
+  const { sendWelcome } = await import('../src/conversation.js');
+  await sendWelcome({ chapter_id: ch.id, name: 'Dr. Simone Ellis', phone: '+12035559001', role: 'Graduate advisor', is_advisor: 1 });
+  assert.match(last('+12035559001'), /^Hi Dr\. Ellis, this is your chapter's Eutaktos\./);
+});

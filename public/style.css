@@ -70,9 +70,18 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .pill.none { background: var(--none-bg); color: var(--none-text); }
 
 /* Sign-in */
-.signin-band { background: var(--pink); padding: 24px 32px; }
-.signin-body { max-width: 720px; padding: 64px 32px; display: grid; gap: 24px; justify-items: start; }
+.signin { min-height: 100vh; display: flex; flex-direction: column; }
+.signin-band { background: var(--pink); padding: 24px 32px; display: flex; justify-content: center; }
+.signin-body { flex: 1; width: 100%; max-width: 720px; margin: 0 auto; padding: 48px 32px 64px; display: grid; gap: 24px; justify-items: center; align-content: center; text-align: center; }
 .signin-body h1 { font-size: 40px; max-width: 16em; }
+.signin-body .callout { text-align: left; }
+.signin-body .actions { justify-content: center; }
+
+/* Opening screen */
+.splash { position: fixed; inset: 0; z-index: 10; background: var(--pink); display: flex; align-items: center; justify-content: center; opacity: 1; transition: opacity 600ms ease; }
+.splash.leaving { opacity: 0; pointer-events: none; }
+.splash-mark { font-size: 64px; gap: 16px; }
+@media (prefers-reduced-motion: reduce) { .splash { transition-duration: 150ms; } }
 .callout { background: var(--yellow); border-radius: 12px; padding: 24px; max-width: 60ch; display: grid; gap: 12px; }
 .callout ol { margin: 0; padding-left: 24px; display: grid; gap: 8px; }
 .callout a, .callout .link { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; min-height: 0; text-align: left; }
@@ -123,7 +132,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .list td:last-child, .list th:last-child { padding-right: 0; }
 .list .btn { min-height: 44px; padding: 8px 16px; font-size: 14px; white-space: nowrap; }
 .list.top td { vertical-align: top; }
-.cell-actions { display: flex; align-items: center; justify-content: flex-end; gap: 16px; }
+.cell-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 16px; }
 
 /* Forms */
 label { font-size: 14px; font-weight: 600; display: grid; gap: 4px; }
@@ -134,6 +143,9 @@ textarea { resize: vertical; }
 .person-form .btn { justify-self: start; }
 .check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-weight: 400; font-size: 16px; }
 .check input { width: 20px; height: 20px; accent-color: var(--ink); }
+.choice { grid-column: 1 / -1; border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0 24px; }
+.choice legend { font-size: 14px; font-weight: 600; padding: 0; margin-bottom: 4px; }
+.list select { width: auto; }
 .inline-form { display: flex; align-items: end; gap: 16px; flex-wrap: wrap; }
 .inline-form label { flex: 1; min-width: 240px; max-width: 420px; }
 .inline-form .meta { align-self: center; }
@@ -196,6 +208,7 @@ dialog form, #q-fields { display: grid; gap: 16px; }
   .facts, .person-form { grid-template-columns: 1fr; }
   .signin-band { padding: 16px; }
   .signin-body { padding: 32px 16px; }
+  .splash-mark { font-size: 40px; gap: 12px; }
   .signin-body h1 { font-size: 32px; }
   .doc { padding: 24px 16px; }
   .doc-row { grid-template-columns: 1fr; gap: 4px; }

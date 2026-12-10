@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { get, all, run, newToken, sessionSecret, SECTION_TITLES, DEFAULT_QUESTIONS, cardQuestions } from './db.js';
 import { provider, thread, clearThread, validTwilioSignature } from './messaging.js';
 import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
-import { ensureChapterFiles, ensureCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
+import { ensureChapterFiles, ensureCard, deleteCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
 import { googleEnabled, authUrl, exchangeCode } from './google.js';
 import { seedDemo } from './seed.js';
 import { normalizePhone, escapeHtml, fmtDate, termStart, baseUrl } from './util.js';
@@ -65,6 +65,8 @@ app.get('/auth/google', (req, res) => {
 app.get('/auth/google/callback', wrap(async (req, res) => {
   if (!req.query.code || req.query.state !== cookies(req).oauth_state) return res.redirect('/?error=signin');
   const g = await exchangeCode(String(req.query.code));
+  // Without the Drive permission nothing can be written, so ask again instead of half signing in.
+  if (!g.driveAllowed) return res.redirect('/?error=drive');
   let ch = get('SELECT * FROM chapters WHERE google_email = ?', g.email);
   if (!ch) {
     const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage, google_email) VALUES (?, 'My chapter', 'google', ?)", newToken(), g.email);
@@ -145,9 +147,10 @@ app.post('/api/people', admin, wrap(async (req, res) => {
   if (!phone) return res.status(400).json({ error: "That phone number doesn't look right. Use 10 digits, like 203 555 0101." });
   const taken = get('SELECT p.id, p.chapter_id, c.storage FROM people p JOIN chapters c ON c.id = p.chapter_id WHERE p.phone = ?', phone);
   if (taken) {
-    // A visitor who comes back to the demo gets a new demo chapter; let them reuse their number.
-    const oldDemo = provider === 'inapp' && ch.storage === 'local' && taken.storage === 'local' && taken.chapter_id !== ch.id;
-    if (!oldDemo) return res.status(400).json({ error: 'That phone number is already registered.' });
+    // A number left behind in someone's demo chapter can be claimed: by a visitor who
+    // comes back to the demo, or by a chapter that tried the demo and then signed in with Google.
+    const oldDemo = taken.storage === 'local' && taken.chapter_id !== ch.id;
+    if (!oldDemo) return res.status(400).json({ error: taken.chapter_id === ch.id ? 'That phone number is already on your officer list.' : 'That phone number is already registered with another chapter.' });
     removePerson(taken.id);
   }
   clearThread(phone);
@@ -159,6 +162,14 @@ app.post('/api/people', admin, wrap(async (req, res) => {
   await sendWelcome(get('SELECT * FROM people WHERE id = ?', lastInsertRowid));
   res.json({ ok: true, phone });
 }));
+
+// Switch an officer between incoming and outgoing.
+app.post('/api/people/:id/status', admin, (req, res) => {
+  const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ? AND is_advisor = 0', Number(req.params.id), req.chapter.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  run('UPDATE people SET is_outgoing = ? WHERE id = ?', req.body.is_outgoing ? 1 : 0, p.id);
+  res.json({ ok: true });
+});
 
 app.delete('/api/people/:id', admin, (req, res) => {
   const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), req.chapter.id);
@@ -178,9 +189,16 @@ app.post('/api/cards/:id/questions', admin, (req, res) => {
   res.json({ ok: true });
 });
 
+app.delete('/api/cards/:id', admin, wrap(async (req, res) => {
+  const card = get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
+  if (!card) return res.status(404).json({ error: 'Not found.' });
+  await deleteCard(req.chapter, card);
+  res.json({ ok: true });
+}));
+
 app.post('/api/checkin/start', admin, wrap(async (req, res) => {
   const started = await startCheckin(req.chapter);
-  if (!started) return res.status(400).json({ error: 'Add at least one outgoing officer first.' });
+  if (!started) return res.status(400).json({ error: 'No one is marked as outgoing yet. On the Officers page, set an officer\'s status to Outgoing.' });
   res.json({ ok: true, started });
 }));
 

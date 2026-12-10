@@ -65,6 +65,14 @@ export async function ensureCard(ch, role) {
   return card;
 }
 
+/** Delete a role card: its answers leave the app, and its Google Doc goes to the Drive trash. */
+export async function deleteCard(ch, card) {
+  run('DELETE FROM checkins WHERE card_id = ?', card.id);
+  run('DELETE FROM sections WHERE card_id = ?', card.id);
+  run('DELETE FROM cards WHERE id = ?', card.id);
+  if (ch.storage === 'google' && card.doc_id) await sync(ch, () => google.trashFile(ch, card.doc_id));
+}
+
 /** Write the card's current sections into its Google Doc. */
 export async function syncCard(ch, card) {
   if (!card.doc_id) return;
