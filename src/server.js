@@ -1,0 +1,256 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { get, all, run, newToken, sessionSecret, SECTION_TITLES, DEFAULT_QUESTIONS, cardQuestions } from './db.js';
+import { provider, thread, validTwilioSignature } from './messaging.js';
+import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
+import { ensureChapterFiles, ensureCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
+import { googleEnabled, authUrl, exchangeCode } from './google.js';
+import { seedDemo } from './seed.js';
+import { normalizePhone, escapeHtml, fmtDate, termStart, baseUrl } from './util.js';
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
+
+const demoLogin = process.env.DEMO_LOGIN !== 'off';
+const secure = baseUrl().startsWith('https');
+
+// ---------- Admin session (signed cookie holding the chapter id) ----------
+
+const sign = (v) => crypto.createHmac('sha256', sessionSecret()).update(String(v)).digest('hex');
+const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((p) => p[0]));
+
+function setCookie(res, name, value, maxAge) {
+  res.append('Set-Cookie', `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
+}
+const signIn = (res, chapterId) => setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
+
+function currentChapter(req) {
+  const [id, mac] = (cookies(req).sid || '').split('.');
+  if (!id || !mac || mac.length !== 64) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(sign(id)))) return null;
+  return get('SELECT * FROM chapters WHERE id = ?', Number(id)) || null;
+}
+
+function admin(req, res, next) {
+  req.chapter = currentChapter(req);
+  if (!req.chapter) return res.status(401).json({ error: 'Please sign in.' });
+  next();
+}
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// ---------- Sign-in ----------
+
+app.post('/auth/demo', (req, res) => {
+  if (!demoLogin) return res.status(403).json({ error: 'The demo login is turned off.' });
+  let ch = get("SELECT * FROM chapters WHERE storage = 'local' ORDER BY id LIMIT 1");
+  if (!ch) {
+    const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
+    ch = { id: lastInsertRowid };
+  }
+  signIn(res, ch.id);
+  res.json({ ok: true });
+});
+
+app.get('/auth/google', (req, res) => {
+  if (!googleEnabled) return res.status(404).send('Google sign-in is not configured.');
+  const state = newToken();
+  setCookie(res, 'oauth_state', state, 600);
+  res.redirect(authUrl(state));
+});
+
+app.get('/auth/google/callback', wrap(async (req, res) => {
+  if (!req.query.code || req.query.state !== cookies(req).oauth_state) return res.redirect('/?error=signin');
+  const g = await exchangeCode(String(req.query.code));
+  let ch = get('SELECT * FROM chapters WHERE google_email = ?', g.email);
+  if (!ch) {
+    const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage, google_email) VALUES (?, 'My chapter', 'google', ?)", newToken(), g.email);
+    ch = get('SELECT * FROM chapters WHERE id = ?', lastInsertRowid);
+  }
+  // Google only sends a refresh token on first consent; keep the old one otherwise.
+  run('UPDATE chapters SET access_token = ?, token_expiry = ?, refresh_token = COALESCE(?, refresh_token) WHERE id = ?', g.access_token, g.expiry, g.refresh_token || null, ch.id);
+  await ensureChapterFiles(get('SELECT * FROM chapters WHERE id = ?', ch.id));
+  signIn(res, ch.id);
+  res.redirect('/');
+}));
+
+app.post('/auth/signout', (req, res) => {
+  setCookie(res, 'sid', '', 0);
+  res.json({ ok: true });
+});
+
+// ---------- Admin API ----------
+
+app.get('/api/state', (req, res) => {
+  const ch = currentChapter(req);
+  const config = { googleEnabled, demoLogin, provider, sectionTitles: SECTION_TITLES, defaultQuestions: DEFAULT_QUESTIONS };
+  if (!ch) return res.json({ signedIn: false, ...config });
+
+  const people = all('SELECT id, name, phone, role, is_advisor, is_outgoing FROM people WHERE chapter_id = ? ORDER BY is_advisor, role, is_outgoing DESC, name', ch.id);
+  const checkins = all('SELECT c.* FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.chapter_id = ?', ch.id);
+  const cards = all('SELECT * FROM cards WHERE chapter_id = ? ORDER BY role', ch.id).map((card) => {
+    const questions = cardQuestions(card);
+    const filled = all('SELECT idx, date FROM sections WHERE card_id = ?', card.id);
+    const outgoing = people.find((p) => p.is_outgoing && !p.is_advisor && p.role.toLowerCase() === card.role.toLowerCase());
+    const checkin = outgoing && checkins.find((c) => c.person_id === outgoing.id);
+    return {
+      id: card.id, role: card.role, url: cardUrl(card), questions,
+      filled: filled.length, total: SECTION_TITLES.length,
+      updated: filled.map((s) => s.date).sort().at(-1) || null,
+      outgoing: outgoing?.name || null,
+      checkin: checkin ? { status: checkin.status, at: questions.slice(0, checkin.q_index + 1).filter(Boolean).length, of: questions.filter(Boolean).length } : null,
+    };
+  });
+  res.json({
+    signedIn: true, ...config,
+    chapter: {
+      name: ch.name, storage: ch.storage, email: ch.google_email, paid: Boolean(ch.paid),
+      folderUrl: folderUrl(ch), answersUrl: answersUrl(ch), syncError: ch.sync_error,
+    },
+    people, cards,
+    answers: all('SELECT date, question, answer, answered_by, category FROM answers WHERE chapter_id = ? ORDER BY id DESC', ch.id),
+    waiting: all("SELECT q.id, q.question, q.sent_at, p.role FROM pending q JOIN people p ON p.id = q.asker_id WHERE q.chapter_id = ? AND q.status = 'open' ORDER BY q.id", ch.id),
+    savedThisTerm: {
+      checkin: get('SELECT COUNT(*) AS n FROM sections s JOIN cards c ON c.id = s.card_id WHERE c.chapter_id = ? AND s.date >= ?', ch.id, termStart()).n,
+      advisor: get('SELECT COUNT(*) AS n FROM answers WHERE chapter_id = ? AND date >= ?', ch.id, termStart()).n,
+    },
+    eutaktosNumber: provider === 'twilio' ? process.env.TWILIO_PHONE_NUMBER : null,
+    stripeLink: process.env.STRIPE_PAYMENT_LINK || null,
+  });
+});
+
+app.post('/api/chapter', admin, (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 80);
+  if (!name) return res.status(400).json({ error: 'Enter the chapter name.' });
+  run('UPDATE chapters SET name = ? WHERE id = ?', name, req.chapter.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/people', admin, wrap(async (req, res) => {
+  const ch = req.chapter;
+  const name = String(req.body.name || '').trim().slice(0, 80);
+  const isAdvisor = req.body.is_advisor ? 1 : 0;
+  const role = isAdvisor ? 'Graduate advisor' : String(req.body.role || '').trim().slice(0, 60);
+  const phone = normalizePhone(req.body.phone);
+  if (!name || !role) return res.status(400).json({ error: 'Enter a name and a role.' });
+  if (!phone) return res.status(400).json({ error: "That phone number doesn't look right. Use 10 digits, like 203 555 0101." });
+  if (get('SELECT 1 AS x FROM people WHERE phone = ?', phone)) return res.status(400).json({ error: 'That phone number is already registered.' });
+  if (isAdvisor && get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
+    return res.status(400).json({ error: 'This chapter already has a graduate advisor. Remove them first to change it.' });
+  }
+  const { lastInsertRowid } = run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, name, phone, role, isAdvisor, !isAdvisor && req.body.is_outgoing ? 1 : 0);
+  if (!isAdvisor) await ensureCard(ch, role);
+  await sendWelcome(get('SELECT * FROM people WHERE id = ?', lastInsertRowid));
+  res.json({ ok: true });
+}));
+
+app.delete('/api/people/:id', admin, (req, res) => {
+  const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), req.chapter.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  run('DELETE FROM checkins WHERE person_id = ?', p.id);
+  run('DELETE FROM pending WHERE asker_id = ?', p.id);
+  run('DELETE FROM people WHERE id = ?', p.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/cards/:id/questions', admin, (req, res) => {
+  const card = get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
+  if (!card) return res.status(404).json({ error: 'Not found.' });
+  const q = req.body.questions;
+  if (!Array.isArray(q) || q.length !== SECTION_TITLES.length) return res.status(400).json({ error: 'Send one question per section.' });
+  const clean = q.map((s) => String(s || '').trim().slice(0, 300));
+  if (!clean.some(Boolean)) return res.status(400).json({ error: 'Keep at least one question.' });
+  run('UPDATE cards SET questions = ? WHERE id = ?', JSON.stringify(clean), card.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/checkin/start', admin, wrap(async (req, res) => {
+  const started = await startCheckin(req.chapter);
+  if (!started) return res.status(400).json({ error: 'Add at least one outgoing officer first.' });
+  res.json({ ok: true, started });
+}));
+
+app.post('/api/demo/seed', admin, wrap(async (req, res) => {
+  if (req.chapter.storage !== 'local' && !demoLogin) return res.status(403).json({ error: 'Demo data is turned off.' });
+  await seedDemo(req.chapter);
+  res.json({ ok: true });
+}));
+
+// ---------- In-app phone (Plan B). Only exists when real SMS is off. ----------
+
+const ownPhone = (req) => {
+  const phone = normalizePhone(req.query.phone || req.body.phone);
+  return phone && get('SELECT 1 AS x FROM people WHERE phone = ? AND chapter_id = ?', phone, req.chapter.id) ? phone : null;
+};
+
+app.get('/api/phone/thread', admin, (req, res) => {
+  const phone = provider === 'inapp' && ownPhone(req);
+  if (!phone) return res.status(404).json({ error: 'Not found.' });
+  res.json({ messages: thread(phone) });
+});
+
+app.post('/api/phone/send', admin, wrap(async (req, res) => {
+  const phone = provider === 'inapp' && ownPhone(req);
+  if (!phone) return res.status(404).json({ error: 'Not found.' });
+  await handleIncoming(phone, String(req.body.text || '').slice(0, 1600));
+  res.json({ messages: thread(phone) });
+}));
+
+// ---------- Real SMS webhook (Plan A) ----------
+
+app.post('/webhooks/twilio', (req, res) => {
+  if (provider !== 'twilio' || !validTwilioSignature(req)) return res.status(403).send('Forbidden');
+  handleIncoming(req.body.From, req.body.Body);
+  res.type('text/xml').send('<Response/>');
+});
+
+// ---------- App-hosted role card and answers pages (demo chapter only) ----------
+
+const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(title)} · Eutaktos</title>
+<link rel="icon" href="/brand/Eutaktos%20icon%20-%20pink.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=GFS+Didot&family=Lora:wght@400..700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css"></head><body class="doc-page">
+<header class="doc-top"><p class="wordmark"><span class="mark" aria-hidden="true">Ε</span>Eutaktos</p></header>
+${body}
+<footer class="doc-foot">Eutaktos only saves what officers write. Every answer keeps its date.</footer></body></html>`;
+
+app.get('/card/:id', (req, res) => {
+  const card = get('SELECT * FROM cards WHERE id = ?', req.params.id);
+  if (!card) return res.status(404).send(page('Not found', '<main class="doc"><h1>Card not found</h1></main>'));
+  const sections = all('SELECT * FROM sections WHERE card_id = ?', card.id);
+  const rows = SECTION_TITLES.map((title, idx) => {
+    const s = sections.find((x) => x.idx === idx);
+    return `<div class="doc-row"><h2>${escapeHtml(title)}</h2><div>${s
+      ? `<p>${escapeHtml(s.answer)}</p><p class="doc-date">${fmtDate(s.date)}</p>`
+      : '<p class="doc-empty">Not answered yet</p>'}</div></div>`;
+  }).join('');
+  res.send(page(cardTitle(card), `<main class="doc"><h1>${escapeHtml(cardTitle(card))}</h1><p class="doc-by">${escapeHtml(cardByline(card))}</p>${rows}</main>`));
+});
+
+app.get('/answers/:token', (req, res) => {
+  const ch = get('SELECT * FROM chapters WHERE token = ?', req.params.token);
+  if (!ch) return res.status(404).send(page('Not found', '<main class="doc"><h1>Not found</h1></main>'));
+  const rows = all('SELECT * FROM answers WHERE chapter_id = ? ORDER BY id', ch.id)
+    .map((a) => `<tr>${[fmtDate(a.date), a.asked_by_role, a.question, a.answer, a.answered_by, a.role, a.category, a.source].map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('');
+  res.send(page('Chapter answers', `<main class="doc wide"><h1>Chapter answers</h1><p class="doc-by">${escapeHtml(ch.name)}</p>
+<div class="table-scroll"><table class="sheet"><thead><tr>${SHEET_HEADER.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows || `<tr><td colspan="8" class="doc-empty">No saved answers yet</td></tr>`}</tbody></table></div></main>`));
+});
+
+app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong on the server. Check the terminal for details.' });
+});
+
+const port = Number(process.env.PORT || 3000);
+app.listen(port, () => {
+  console.log(`Eutaktos is running at ${baseUrl()}`);
+  console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : 'in-app phone panel'}`);
+  console.log(`  sign-in: ${googleEnabled ? 'Google' : 'demo chapter only (set GOOGLE_CLIENT_ID to enable Google)'}`);
+});
