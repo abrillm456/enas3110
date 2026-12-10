@@ -3,7 +3,7 @@
 //   storage 'local' : pages served by this app (demo chapter, no Google account)
 // The rest of the code calls these functions and never cares which one is on.
 import { get, all, run, newToken, SECTION_TITLES } from './db.js';
-import { fmtDate, fmtMonthYear, termLabel, baseUrl } from './util.js';
+import { fmtDate, fmtMonthYear, termLabel, baseUrl, today, parseDate } from './util.js';
 import * as google from './google.js';
 
 export const SHEET_HEADER = ['Date', 'Asked by (role)', 'Question', 'Answer', 'Answered by', 'Role', 'Category', 'Source'];
@@ -81,6 +81,91 @@ export async function syncCard(ch, card) {
   // A block with a line break is two paragraphs; split so the style ranges stay exact.
   const flat = blocks.flatMap((b) => b.text.split('\n').map((text) => ({ text, style: b.style })));
   await sync(ch, () => google.writeDoc(ch, card.doc_id, flat));
+}
+
+// ---------- Reading the Drive back ----------
+// The Google Docs and the sheet are what the chapter sees and edits, so they are
+// the source of truth. Before answering a question the app reads them again and
+// updates its own copy, which is what the search runs on.
+
+const DATE_LINE = /^\((.+)\)$/;
+
+/**
+ * Pick the sections out of a role card's paragraphs. A paragraph whose text is
+ * a section title starts that section; the lines under it are the answer.
+ * Returns a Map of section index -> answer text ('' when the section is empty).
+ * Sections whose title isn't in the doc are left out, so they are never touched.
+ */
+export function parseCard(paragraphs) {
+  const found = new Map();
+  let idx = -1;
+  for (const raw of paragraphs) {
+    const line = raw.trim();
+    const title = SECTION_TITLES.findIndex((t) => t.toLowerCase() === line.toLowerCase().replace(/[’]/g, "'"));
+    if (title >= 0) { idx = title; found.set(idx, []); continue; }
+    if (idx >= 0 && line) found.get(idx).push(line);
+  }
+  for (const [i, lines] of found) {
+    if (lines.length && DATE_LINE.test(lines.at(-1)) && parseDate(lines.at(-1).match(DATE_LINE)[1])) lines.pop();
+    const answer = lines.join('\n');
+    found.set(i, answer === '—' ? '' : answer);
+  }
+  return found;
+}
+
+/** Bring one role card's Google Doc edits into the app's copy. */
+export async function pullCard(ch, card) {
+  if (ch.storage !== 'google' || !card.doc_id) return;
+  await sync(ch, async () => {
+    const inDoc = parseCard(await google.readDoc(ch, card.doc_id));
+    const saved = all('SELECT * FROM sections WHERE card_id = ?', card.id);
+    for (const [idx, answer] of inDoc) {
+      const old = saved.find((s) => s.idx === idx);
+      if (!answer) {
+        if (old) run('DELETE FROM sections WHERE card_id = ? AND idx = ?', card.id, idx);
+      } else if (!old || old.answer !== answer) {
+        // An edit made in the doc is dated the day the app first sees it.
+        run(
+          'INSERT INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, idx) DO UPDATE SET answer = excluded.answer, date = excluded.date',
+          card.id, idx, answer, today(),
+        );
+      }
+    }
+  });
+}
+
+/** Turn the sheet's rows into answers. Rows without a question and an answer are skipped. */
+export function parseRows(rows) {
+  return rows
+    .map(([date, asked_by_role, question, answer, answered_by, role, category, source]) => ({
+      date: parseDate(date) || today(),
+      asked_by_role: asked_by_role || '', question: (question || '').trim(), answer: (answer || '').trim(),
+      answered_by: answered_by || '', role: role || '', category: category || 'General', source: source || 'Chapter answers sheet',
+    }))
+    .filter((r) => r.question && r.answer);
+}
+
+/** Bring the Chapter answers sheet into the app's copy, including rows typed straight into the sheet. */
+export async function pullAnswers(ch) {
+  // If the last write to Drive failed, the app's copy is ahead of the sheet; don't replace it.
+  if (ch.storage !== 'google' || !ch.sheet_id || ch.sync_error) return;
+  await sync(ch, async () => {
+    const rows = parseRows(await google.readRows(ch, ch.sheet_id));
+    run('DELETE FROM answers WHERE chapter_id = ?', ch.id);
+    for (const r of rows) {
+      run(
+        'INSERT INTO answers (chapter_id, date, asked_by_role, question, answer, answered_by, role, category, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        ch.id, r.date, r.asked_by_role, r.question, r.answer, r.answered_by, r.role, r.category, r.source,
+      );
+    }
+  });
+}
+
+/** Read every role card and the answers sheet again. Called before a question is answered. */
+export async function pullFromDrive(ch) {
+  if (ch.storage !== 'google') return;
+  const cards = all('SELECT * FROM cards WHERE chapter_id = ? AND doc_id IS NOT NULL', ch.id);
+  await Promise.all([...cards.map((card) => pullCard(ch, card)), pullAnswers(ch)]);
 }
 
 /** Add a row to Chapter answers (and to the search index, which is the answers table). */

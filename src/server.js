@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { get, all, run, newToken, sessionSecret, SECTION_TITLES, DEFAULT_QUESTIONS, cardQuestions } from './db.js';
-import { provider, thread, validTwilioSignature } from './messaging.js';
+import { provider, thread, clearThread, validTwilioSignature } from './messaging.js';
 import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
 import { ensureChapterFiles, ensureCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
 import { googleEnabled, authUrl, exchangeCode } from './google.js';
@@ -46,12 +46,12 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 
 app.post('/auth/demo', (req, res) => {
   if (!demoLogin) return res.status(403).json({ error: 'The demo login is turned off.' });
-  let ch = get("SELECT * FROM chapters WHERE storage = 'local' ORDER BY id LIMIT 1");
-  if (!ch) {
-    const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
-    ch = { id: lastInsertRowid };
-  }
-  signIn(res, ch.id);
+  // Each visitor gets their own demo chapter, so people trying the public link
+  // never see each other's officers or conversations.
+  const current = currentChapter(req);
+  if (current?.storage === 'local') return res.json({ ok: true });
+  const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
+  signIn(res, lastInsertRowid);
   res.json({ ok: true });
 });
 
@@ -129,6 +129,12 @@ app.post('/api/chapter', admin, (req, res) => {
   res.json({ ok: true });
 });
 
+function removePerson(id) {
+  run('DELETE FROM checkins WHERE person_id = ?', id);
+  run('DELETE FROM pending WHERE asker_id = ?', id);
+  run('DELETE FROM people WHERE id = ?', id);
+}
+
 app.post('/api/people', admin, wrap(async (req, res) => {
   const ch = req.chapter;
   const name = String(req.body.name || '').trim().slice(0, 80);
@@ -137,22 +143,27 @@ app.post('/api/people', admin, wrap(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
   if (!name || !role) return res.status(400).json({ error: 'Enter a name and a role.' });
   if (!phone) return res.status(400).json({ error: "That phone number doesn't look right. Use 10 digits, like 203 555 0101." });
-  if (get('SELECT 1 AS x FROM people WHERE phone = ?', phone)) return res.status(400).json({ error: 'That phone number is already registered.' });
+  const taken = get('SELECT p.id, p.chapter_id, c.storage FROM people p JOIN chapters c ON c.id = p.chapter_id WHERE p.phone = ?', phone);
+  if (taken) {
+    // A visitor who comes back to the demo gets a new demo chapter; let them reuse their number.
+    const oldDemo = provider === 'inapp' && ch.storage === 'local' && taken.storage === 'local' && taken.chapter_id !== ch.id;
+    if (!oldDemo) return res.status(400).json({ error: 'That phone number is already registered.' });
+    removePerson(taken.id);
+  }
+  clearThread(phone);
   if (isAdvisor && get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
     return res.status(400).json({ error: 'This chapter already has a graduate advisor. Remove them first to change it.' });
   }
   const { lastInsertRowid } = run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, name, phone, role, isAdvisor, !isAdvisor && req.body.is_outgoing ? 1 : 0);
   if (!isAdvisor) await ensureCard(ch, role);
   await sendWelcome(get('SELECT * FROM people WHERE id = ?', lastInsertRowid));
-  res.json({ ok: true });
+  res.json({ ok: true, phone });
 }));
 
 app.delete('/api/people/:id', admin, (req, res) => {
   const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), req.chapter.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
-  run('DELETE FROM checkins WHERE person_id = ?', p.id);
-  run('DELETE FROM pending WHERE asker_id = ?', p.id);
-  run('DELETE FROM people WHERE id = ?', p.id);
+  removePerson(p.id);
   res.json({ ok: true });
 });
 
@@ -175,29 +186,36 @@ app.post('/api/checkin/start', admin, wrap(async (req, res) => {
 
 app.post('/api/demo/seed', admin, wrap(async (req, res) => {
   if (req.chapter.storage !== 'local' && !demoLogin) return res.status(403).json({ error: 'Demo data is turned off.' });
+  if (provider !== 'inapp') return res.status(400).json({ error: 'The demo officers have made-up phone numbers, so they only work with the demo phone.' });
   await seedDemo(req.chapter);
   res.json({ ok: true });
 }));
 
 // ---------- In-app phone (Plan B). Only exists when real SMS is off. ----------
 
-const ownPhone = (req) => {
-  const phone = normalizePhone(req.query.phone || req.body.phone);
-  return phone && get('SELECT 1 AS x FROM people WHERE phone = ? AND chapter_id = ?', phone, req.chapter.id) ? phone : null;
+// The texting page stands in for a person's own phone, so it is separate from the
+// admin app and needs no admin sign-in: a person opens it with their phone number.
+// Anyone who knows a number can read its demo conversation, which is why this
+// only exists while real SMS is off.
+const texter = (req) => {
+  const phone = provider === 'inapp' && normalizePhone(req.query.phone || req.body?.phone);
+  return (phone && get('SELECT name, role, phone FROM people WHERE phone = ?', phone)) || null;
 };
 
-app.get('/api/phone/thread', admin, (req, res) => {
-  const phone = provider === 'inapp' && ownPhone(req);
-  if (!phone) return res.status(404).json({ error: 'Not found.' });
-  res.json({ messages: thread(phone) });
+app.get('/api/text/thread', (req, res) => {
+  const person = texter(req);
+  if (!person) return res.status(404).json({ error: provider === 'inapp' ? "That number isn't on a chapter's officer list yet. Ask your chapter president to add you." : 'Real texting is on, so this page is off.' });
+  res.json({ person: { name: person.name, role: person.role }, messages: thread(person.phone) });
 });
 
-app.post('/api/phone/send', admin, wrap(async (req, res) => {
-  const phone = provider === 'inapp' && ownPhone(req);
-  if (!phone) return res.status(404).json({ error: 'Not found.' });
-  await handleIncoming(phone, String(req.body.text || '').slice(0, 1600));
-  res.json({ messages: thread(phone) });
+app.post('/api/text/send', wrap(async (req, res) => {
+  const person = texter(req);
+  if (!person) return res.status(404).json({ error: 'Not found.' });
+  await handleIncoming(person.phone, String(req.body.text || '').slice(0, 1600));
+  res.json({ messages: thread(person.phone) });
 }));
+
+app.get('/text', (req, res) => res.sendFile(fileURLToPath(new URL('../public/text.html', import.meta.url))));
 
 // ---------- Real SMS webhook (Plan A) ----------
 

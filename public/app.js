@@ -1,6 +1,6 @@
+// The administrator's app. Officers and the advisor never see it; they only text.
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 async function api(method, url, body) {
   const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -10,7 +10,6 @@ async function api(method, url, body) {
 }
 
 let state = null;
-let lastThread = '';
 
 // Only touch the DOM when the content changed, so polling never disturbs typing or scrolling.
 function setHtml(el, html) {
@@ -32,6 +31,14 @@ function showPage() {
   }
 }
 
+const phone = (p) => p.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const shortDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const isDemo = () => state.chapter.storage !== 'google';
+const demoPhone = () => state.provider === 'inapp';
+const seedLink = () => (state.demoLogin && demoPhone() ? `<button class="link" data-seed>Load the demo officers and last year's treasurer card</button>` : '');
+
 function render() {
   $('signin').hidden = state.signedIn;
   $('app').hidden = !state.signedIn;
@@ -51,9 +58,11 @@ function render() {
 
   const banner = $('banner');
   banner.hidden = !ch.syncError;
-  if (ch.syncError) banner.textContent = `Eutaktos couldn't write to your Google Drive: ${ch.syncError}. Your answers are safe here and will be written on the next change.`;
+  if (ch.syncError) banner.textContent = `Eutaktos couldn't reach your Google Drive: ${ch.syncError}. Your answers are safe here and will be written on the next change.`;
 
   showPage();
+  $('try-it').hidden = !(isDemo() && demoPhone());
+  $('try-load').hidden = state.people.length > 0;
   renderOverview();
   renderCards();
   renderQuestions();
@@ -61,12 +70,6 @@ function render() {
   renderSettings();
   renderPhone();
 }
-
-const phone = (p) => p.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const shortDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-const isDemo = () => state.chapter.storage !== 'google';
-const seedLink = () => (isDemo() ? `<button class="link" data-seed>Load the demo officers and last year's treasurer card</button>` : '');
 
 function cardPill(c) {
   if (c.filled >= c.total) return `<span class="pill ok">Complete · ${shortDate(c.updated)}</span>`;
@@ -94,7 +97,7 @@ function renderOverview() {
     ? `<ul class="rows">${state.cards.map((c) => `
         <li><strong class="grow">${esc(c.role)}</strong>${cardPill(c)}<a href="${esc(c.url)}" target="_blank" rel="noopener">Open role card</a></li>`).join('')}</ul>
        <p class="meta">${where}</p>`
-    : `<p class="empty">No role cards yet. A card is made for each role when you <a href="#officers">add your officers</a>.</p>${seedLink()}`);
+    : `<p class="empty">No role cards yet. A card is made for each role when you <a href="#officers">add your officers</a>.</p>`);
 
   setHtml($('overview-waiting'), waitingHtml());
 
@@ -142,7 +145,10 @@ function renderPeople() {
       <td><strong>${esc(p.name)}</strong></td>
       <td>${esc(p.role)}${p.is_outgoing ? '<span class="meta"> · outgoing</span>' : ''}</td>
       <td class="nowrap">${esc(phone(p.phone))}</td>
-      <td><div class="cell-actions"><button class="link" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">Remove officer</button></div></td>
+      <td><div class="cell-actions">
+        ${demoPhone() ? `<a href="/text?phone=${encodeURIComponent(p.phone)}" data-texts="${p.id}" aria-label="Open texts for ${esc(p.name)} in a new window" class="nowrap">Open texts</a>` : ''}
+        <button class="link" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">Remove officer</button>
+      </div></td>
     </tr>`).join('');
   setHtml($('people'), state.people.length
     ? `<div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
@@ -168,8 +174,10 @@ function renderSettings() {
 
 // ---------- In-app phone ----------
 
+let lastThread = '';
+
 function renderPhone() {
-  const show = state.provider === 'inapp' && state.people.length > 0;
+  const show = demoPhone() && state.people.length > 0;
   $('phone-wrap').hidden = !show;
   if (!show) return;
   const who = $('phone-who');
@@ -183,9 +191,7 @@ function renderPhone() {
   }
 }
 
-function linkify(text) {
-  return esc(text).replace(/https?:\/\/[^\s<]*[^\s<.,;:!?)]/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
-}
+const linkify = (text) => esc(text).replace(/https?:\/\/[^\s<]*[^\s<.,;:!?)]/g, (u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 
 function showThread(messages) {
   const key = $('phone-who').value + JSON.stringify(messages);
@@ -199,22 +205,22 @@ function showThread(messages) {
 }
 
 async function pollThread() {
-  const phone = $('phone-who').value;
-  if (!state?.signedIn || state.provider !== 'inapp' || !phone) return;
+  const number = $('phone-who').value;
+  if (!state?.signedIn || !demoPhone() || !number) return;
   try {
-    const { messages } = await api('GET', '/api/phone/thread?phone=' + encodeURIComponent(phone));
-    if ($('phone-who').value === phone) showThread(messages);
+    const { messages } = await api('GET', '/api/text/thread?phone=' + encodeURIComponent(number));
+    if ($('phone-who').value === number) showThread(messages);
   } catch {}
 }
 
 async function sendText() {
   const box = $('phone-text');
   const text = box.value.trim();
-  const phone = $('phone-who').value;
-  if (!text || !phone) return;
+  const number = $('phone-who').value;
+  if (!text || !number) return;
   box.value = '';
-  const { messages } = await api('POST', '/api/phone/send', { phone, text });
-  if ($('phone-who').value === phone) showThread(messages);
+  const { messages } = await api('POST', '/api/text/send', { phone: number, text });
+  if ($('phone-who').value === number) showThread(messages);
   refresh();
 }
 
@@ -222,6 +228,7 @@ async function sendText() {
 
 $('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); refresh(); };
 $('signout').onclick = async () => { await api('POST', '/auth/signout'); refresh(); };
+window.addEventListener('hashchange', () => { if (state?.signedIn) showPage(); });
 
 $('chapter-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -232,7 +239,15 @@ $('chapter-form').onsubmit = async (e) => {
   $('chapter-note').textContent = 'Chapter name saved.';
   refresh();
 };
-window.addEventListener('hashchange', () => { if (state?.signedIn) showPage(); });
+
+$('phone-who').onchange = () => { lastThread = ''; $('thread').innerHTML = ''; pollThread(); };
+$('phone-form').onsubmit = (e) => { e.preventDefault(); sendText(); };
+$('phone-text').onkeydown = (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); }
+};
+
+// A person's texts open in a small window of their own, like a phone beside the app.
+const openTexts = (number, id) => window.open('/text?phone=' + encodeURIComponent(number), 'texts-' + id, 'popup,width=400,height=700');
 
 const personForm = $('person-form');
 personForm.is_advisor.onchange = () => {
@@ -245,18 +260,26 @@ personForm.onsubmit = async (e) => {
   e.preventDefault();
   $('person-error').textContent = '';
   try {
-    await api('POST', '/api/people', {
+    const added = await api('POST', '/api/people', {
       name: personForm.name.value, role: personForm.role.value, phone: personForm.phone.value,
       is_outgoing: personForm.is_outgoing.checked, is_advisor: personForm.is_advisor.checked,
     });
     personForm.reset();
     personForm.is_advisor.onchange();
     personForm.name.focus();
-    refresh();
+    await refresh();
+    // Show the new person's phone, so their welcome text is on screen straight away.
+    if (demoPhone()) { $('phone-who').value = added.phone; lastThread = ''; pollThread(); }
   } catch (err) { $('person-error').textContent = err.message; }
 };
 
 document.addEventListener('click', async (e) => {
+  const texts = e.target.closest('[data-texts]');
+  if (texts) {
+    const person = state.people.find((p) => String(p.id) === texts.dataset.texts);
+    if (person && openTexts(person.phone, person.id)) e.preventDefault();
+    return;
+  }
   const remove = e.target.closest('[data-remove]');
   if (remove) { await api('DELETE', '/api/people/' + remove.dataset.remove); refresh(); }
   if (e.target.closest('[data-seed]')) { await api('POST', '/api/demo/seed'); refresh(); }
@@ -270,7 +293,7 @@ $('start-checkin').onclick = async () => {
     note.textContent = `Sent to ${plural(started, 'outgoing officer')}.`;
     await refresh();
     const first = state.people.find((p) => p.is_outgoing);
-    if (first && state.provider === 'inapp') { $('phone-who').value = first.phone; pollThread(); }
+    if (first && demoPhone()) { $('phone-who').value = first.phone; pollThread(); }
   } catch (err) { note.textContent = err.message; note.className = 'error'; }
 };
 
@@ -294,12 +317,6 @@ $('q-form').onsubmit = async (e) => {
     $('q-dialog').close();
     refresh();
   } catch (err) { $('q-error').textContent = err.message; }
-};
-
-$('phone-who').onchange = () => { lastThread = ''; $('thread').innerHTML = ''; pollThread(); };
-$('phone-form').onsubmit = (e) => { e.preventDefault(); sendText(); };
-$('phone-text').onkeydown = (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendText(); }
 };
 
 refresh();

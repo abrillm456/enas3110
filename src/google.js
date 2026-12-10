@@ -69,6 +69,20 @@ export async function createSheet(ch, name, folder, header) {
 export const appendRow = (ch, sheetId, row) =>
   api(ch, 'POST', `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/A1:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: [row] });
 
+/** A role card's paragraphs as plain text, top to bottom. */
+export async function readDoc(ch, docId) {
+  const doc = await api(ch, 'GET', `https://docs.googleapis.com/v1/documents/${docId}?fields=body(content(paragraph(elements(textRun(content)))))`);
+  return (doc.body?.content || [])
+    .filter((c) => c.paragraph)
+    .map((c) => (c.paragraph.elements || []).map((e) => e.textRun?.content || '').join('').replace(/\n$/, ''));
+}
+
+/** Every row under the header of the Chapter answers sheet. */
+export async function readRows(ch, sheetId) {
+  const res = await api(ch, 'GET', `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/A2:H`);
+  return res.values || [];
+}
+
 /**
  * Rewrite a role card. `blocks` is [{ text, style }] where style is
  * 'TITLE', 'HEADING_2', 'SUBTITLE' or 'NORMAL_TEXT'; each block is one paragraph.

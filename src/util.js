@@ -20,6 +20,14 @@ export function fmtMonthYear(iso) {
   return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, 1)));
 }
 
+/** "Dec 9, 2026" or "2026-12-09" -> "2026-12-09". Returns null if it isn't a date. */
+export function parseDate(text) {
+  const s = String(text || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(`${s} UTC`);
+  return s && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : null;
+}
+
 /** First day of the current term: spring starts Jan 1, fall starts Jul 1. */
 export function termStart(iso = today()) {
   const [y, m] = iso.split('-').map(Number);
