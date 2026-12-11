@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS pending (
 );
 `);
 
+// Added after the first release: the officer role someone held before being made the advisor.
+if (!db.prepare('PRAGMA table_info(people)').all().some((c) => c.name === 'officer_role')) db.exec('ALTER TABLE people ADD COLUMN officer_role TEXT');
+
 export const SECTION_TITLES = [
   'Every month',
   'Deadlines',

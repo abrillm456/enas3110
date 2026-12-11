@@ -61,3 +61,14 @@ Copy `.env.example` to `.env` and fill in what you have. Each part switches on b
 | `public/` | The admin web app (`index.html`) and the texting page that stands in for a phone (`text.html`) |
 | `public/style.css` | The design system's colors, type and components |
 | `design_system.md` | How Eutaktos looks and sounds |
+
+## Desktop app
+
+The same app, wrapped in Electron, opens already connected to the chapter's Google Drive, with no sign-in and no server to host.
+
+1. Run `npm start` and sign in with Google once on this computer.
+2. Run `npm run desktop` to try it, or `npm run dist:mac` to build the installers into `dist-desktop/` (one `.dmg` for Apple Silicon, one for Intel).
+
+The build copies this computer's Google connection into the app (`desktop-bundle/`, never committed). Anyone who has the app can read and change the files Eutaktos created in that Drive, so share it only with people you trust. While the Google project is in testing mode the connection expires after 7 days: sign in again and rebuild.
+
+The app is not signed by Apple. The first time, the person opening it goes to System Settings, Privacy & Security, and chooses Open Anyway.
