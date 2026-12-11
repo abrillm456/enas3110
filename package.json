@@ -4,13 +4,74 @@
   "private": true,
   "type": "module",
   "description": "Eutaktos: handoff app for chapter officers (ENAS 3110 MVP)",
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/server.js",
     "dev": "node --env-file-if-exists=.env --watch src/server.js",
-    "test": "DATABASE_PATH=:memory: node --test test/*.test.js"
+    "test": "DATABASE_PATH=:memory: node --test test/*.test.js",
+    "desktop:seed": "node --env-file-if-exists=.env scripts/prepare-desktop.mjs",
+    "desktop": "npm run desktop:seed && electron .",
+    "dist:mac": "npm run desktop:seed && electron-builder --mac dmg --arm64 --x64",
+    "dist:win": "npm run desktop:seed && electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "express": "^5.1.0"
+  },
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.eutaktos.app",
+    "productName": "Eutaktos",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist-desktop"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "public/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "desktop-bundle",
+        "to": "seed"
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "public/brand/Eutaktos icon - pink.png",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "category": "public.app-category.productivity"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "public/brand/Eutaktos icon - pink.png",
+      "artifactName": "${productName}-${version}-windows-${arch}-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^42.11.18",
+    "electron-builder": "^26.18.0"
   }
 }
