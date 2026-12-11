@@ -27,12 +27,19 @@ function setCookie(res, name, value, maxAge) {
 }
 const signIn = (res, chapterId) => setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
 
-function currentChapter(req) {
+function cookieChapter(req) {
   const [id, mac] = (cookies(req).sid || '').split('.');
   if (!id || !mac || mac.length !== 64) return null;
   if (!crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(sign(id)))) return null;
   return get('SELECT * FROM chapters WHERE id = ?', Number(id)) || null;
 }
+
+// The desktop app ships already connected to one chapter's Drive (see electron/main.cjs),
+// so whoever opens it is that chapter's admin without signing in.
+const bundledEmail = process.env.BUNDLED_CHAPTER_EMAIL;
+const bundledChapter = () => (bundledEmail && get('SELECT * FROM chapters WHERE google_email = ?', bundledEmail)) || null;
+
+const currentChapter = (req) => cookieChapter(req) || bundledChapter();
 
 function admin(req, res, next) {
   req.chapter = currentChapter(req);
@@ -76,7 +83,7 @@ app.get('/auth/google/callback', wrap(async (req, res) => {
   run('UPDATE chapters SET access_token = ?, token_expiry = ?, refresh_token = COALESCE(?, refresh_token) WHERE id = ?', g.access_token, g.expiry, g.refresh_token || null, ch.id);
   await ensureChapterFiles(get('SELECT * FROM chapters WHERE id = ?', ch.id));
   signIn(res, ch.id);
-  res.redirect('/');
+  res.redirect('/?start=1');
 }));
 
 app.post('/auth/signout', (req, res) => {
@@ -163,13 +170,31 @@ app.post('/api/people', admin, wrap(async (req, res) => {
   res.json({ ok: true, phone });
 }));
 
-// Switch an officer between incoming and outgoing.
-app.post('/api/people/:id/status', admin, (req, res) => {
-  const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ? AND is_advisor = 0', Number(req.params.id), req.chapter.id);
+// Switch a person between incoming officer, outgoing officer and graduate advisor.
+app.post('/api/people/:id/status', admin, wrap(async (req, res) => {
+  const ch = req.chapter;
+  const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), ch.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
-  run('UPDATE people SET is_outgoing = ? WHERE id = ?', req.body.is_outgoing ? 1 : 0, p.id);
+  const kind = ['incoming', 'outgoing', 'advisor'].includes(req.body.kind) ? req.body.kind : (req.body.is_outgoing ? 'outgoing' : 'incoming');
+  if (kind === 'advisor') {
+    if (p.is_advisor) return res.json({ ok: true });
+    if (get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
+      return res.status(400).json({ error: 'This chapter already has a graduate advisor. Change or remove them first.' });
+    }
+    // An advisor has no check-in and asks no questions, so those are cleared.
+    run('DELETE FROM checkins WHERE person_id = ?', p.id);
+    run('DELETE FROM pending WHERE asker_id = ?', p.id);
+    run("UPDATE people SET is_advisor = 1, is_outgoing = 0, officer_role = role, role = 'Graduate advisor' WHERE id = ?", p.id);
+    return res.json({ ok: true });
+  }
+  if (p.is_advisor) {
+    if (!p.officer_role) return res.status(400).json({ error: `${p.name} has no officer role on file. Remove them and add them again with their role.` });
+    run('UPDATE people SET is_advisor = 0, role = officer_role, officer_role = NULL WHERE id = ?', p.id);
+    await ensureCard(ch, p.officer_role);
+  }
+  run('UPDATE people SET is_outgoing = ? WHERE id = ?', kind === 'outgoing' ? 1 : 0, p.id);
   res.json({ ok: true });
-});
+}));
 
 app.delete('/api/people/:id', admin, (req, res) => {
   const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), req.chapter.id);
@@ -280,13 +305,19 @@ app.get('/answers/:token', (req, res) => {
 app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
 
 app.use((err, req, res, next) => {
+  // A request that is too large or isn't valid JSON is the sender's mistake, not a server fault.
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That is too long to send.' });
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: "That request couldn't be read." });
   console.error(err);
   res.status(500).json({ error: 'Something went wrong on the server. Check the terminal for details.' });
 });
 
 const port = Number(process.env.PORT || 3000);
-app.listen(port, () => {
+// HOST=127.0.0.1 keeps the app private to this computer (the desktop app sets it).
+const onListen = () => {
   console.log(`Eutaktos is running at ${baseUrl()}`);
   console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : 'in-app phone panel'}`);
   console.log(`  sign-in: ${googleEnabled ? 'Google' : 'demo chapter only (set GOOGLE_CLIENT_ID to enable Google)'}`);
-});
+};
+if (process.env.HOST) app.listen(port, process.env.HOST, onListen);
+else app.listen(port, onListen);

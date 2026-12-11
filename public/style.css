@@ -58,6 +58,8 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .btn:active { opacity: 0.8; }
 .btn.primary { background: var(--ink); color: #fff; }
 .btn.primary:hover { background: var(--bubble-me); }
+.btn.pink { background: var(--pink); border-color: var(--pink); color: var(--ink); }
+.btn.pink:hover { background: var(--pink); opacity: 0.85; }
 .link { display: inline-flex; align-items: center; min-height: 44px; background: none; border: 0; padding: 0; color: var(--rose); font: inherit; cursor: pointer; }
 .link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
@@ -154,6 +156,12 @@ textarea { resize: vertical; }
 dialog { border: 1px solid var(--line); border-radius: 12px; padding: 24px; width: min(560px, calc(100vw - 32px)); background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
 dialog::backdrop { background: rgba(28, 26, 27, 0.4); }
 dialog form, #q-fields { display: grid; gap: 16px; }
+#pay-dialog { width: min(440px, calc(100vw - 32px)); padding: 32px; }
+.pay-step { display: grid; gap: 16px; position: relative; }
+.pay-step[hidden] { display: none; }
+#pay-free h2 { padding-right: 48px; }
+.dialog-x { position: absolute; top: -20px; right: -20px; width: 44px; height: 44px; border: 0; border-radius: 8px; background: none; color: var(--ink); font-size: 28px; line-height: 1; cursor: pointer; }
+.dialog-x:hover { background: var(--blush); }
 
 /* Phone panel inside the admin app */
 .phone-wrap { position: sticky; top: 0; width: 376px; padding: 24px 32px 24px 0; display: grid; gap: 12px; }

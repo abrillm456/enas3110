@@ -137,7 +137,7 @@
           </fieldset>
           <button class="btn primary">Add officer</button>
           <datalist id="roles">
-            <option>President</option><option>Vice President</option><option>Treasurer</option><option>Secretary</option>
+            <option>Graduate advisor</option><option>President</option><option>Vice President</option><option>Treasurer</option><option>Secretary</option>
             <option>Membership Chair</option><option>Social Chair</option><option>Community Service Chair</option><option>Tech Chair</option>
           </datalist>
         </form>
@@ -190,6 +190,20 @@
     <p class="meta phone-caption">This phone is part of the demo. Real texting turns on when the carrier approves our number.</p>
   </aside>
 </div>
+
+<!-- Shown once after sign-in. During the demo period the button leads to the free notice. -->
+<dialog id="pay-dialog" aria-labelledby="pay-title">
+  <div id="pay-ask" class="pay-step">
+    <h2 id="pay-title">Pay to start</h2>
+    <p>Eutaktos is $50 per chapter for the term.</p>
+    <div class="actions"><button type="button" id="pay-go" class="btn pink">Pay $50</button></div>
+  </div>
+  <div id="pay-free" class="pay-step" hidden>
+    <button type="button" id="pay-close" class="dialog-x" aria-label="Close">&times;</button>
+    <h2>You are lucky.</h2>
+    <p>Eutaktos is still under construction and, for now, you get to try it for free!</p>
+  </div>
+</dialog>
 
 <dialog id="q-dialog">
   <form id="q-form" method="dialog">

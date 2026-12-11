@@ -161,9 +161,10 @@ function renderPeople() {
     <tr>
       <td><strong>${esc(p.name)}</strong></td>
       <td>${esc(p.role)}</td>
-      <td>${p.is_advisor ? '' : `<select data-status="${p.id}" aria-label="Status for ${esc(p.name)}">
-        <option value="incoming"${p.is_outgoing ? '' : ' selected'}>Incoming</option>
-        <option value="outgoing"${p.is_outgoing ? ' selected' : ''}>Outgoing</option></select>`}</td>
+      <td><select data-status="${p.id}" aria-label="Status for ${esc(p.name)}">
+        <option value="incoming"${!p.is_advisor && !p.is_outgoing ? ' selected' : ''}>Incoming officer</option>
+        <option value="outgoing"${p.is_outgoing ? ' selected' : ''}>Outgoing officer</option>
+        <option value="advisor"${p.is_advisor ? ' selected' : ''}>Graduate advisor</option></select></td>
       <td class="nowrap">${esc(phone(p.phone))}</td>
       <td><div class="cell-actions">
         ${demoPhone() ? `<a href="/text?phone=${encodeURIComponent(p.phone)}" data-texts="${p.id}" aria-label="Open texts for ${esc(p.name)} in a new window" class="nowrap">Open texts</a>` : ''}
@@ -246,7 +247,27 @@ async function sendText() {
 
 // ---------- Events ----------
 
-$('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); refresh(); };
+$('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); sessionStorage.setItem('startGate', '1'); await refresh(); showStartGate(); };
+
+// Pay to start: shown once after signing in (Google comes back with ?start=1).
+// During the demo period the pink button only leads to the "free for now" notice.
+function showStartGate() {
+  const url = new URL(location.href);
+  if (url.searchParams.has('start')) {
+    sessionStorage.setItem('startGate', '1');
+    url.searchParams.delete('start');
+    history.replaceState(null, '', url);
+  }
+  if (!state?.signedIn || !sessionStorage.getItem('startGate') || $('pay-dialog').open) return;
+  sessionStorage.removeItem('startGate');
+  $('pay-ask').hidden = false;
+  $('pay-free').hidden = true;
+  $('pay-dialog').showModal();
+}
+$('pay-go').onclick = () => { $('pay-ask').hidden = true; $('pay-free').hidden = false; $('pay-close').focus(); };
+$('pay-close').onclick = () => $('pay-dialog').close();
+// The first step has no way out except the button; the notice closes with X or Esc.
+$('pay-dialog').addEventListener('cancel', (e) => { if (!$('pay-ask').hidden) e.preventDefault(); });
 $('signout').onclick = async () => { await api('POST', '/auth/signout'); refresh(); };
 window.addEventListener('hashchange', () => { if (state?.signedIn) showPage(); });
 
@@ -276,6 +297,10 @@ const kindChanged = () => {
   personForm.role.disabled = adv;
   if (adv) personForm.role.value = '';
 };
+// Picking or typing "Graduate advisor" as the role is the same as choosing the advisor below.
+personForm.role.addEventListener('input', () => {
+  if (/^\s*(graduate\s+)?advis[oe]r\s*$/i.test(personForm.role.value)) { personForm.kind.value = 'advisor'; kindChanged(); }
+});
 personForm.onchange = kindChanged;
 personForm.onsubmit = async (e) => {
   e.preventDefault();
@@ -297,7 +322,9 @@ personForm.onsubmit = async (e) => {
 $('people').onchange = async (e) => {
   const id = e.target.dataset.status;
   if (!id) return;
-  await api('POST', `/api/people/${id}/status`, { is_outgoing: e.target.value === 'outgoing' });
+  $('person-error').textContent = '';
+  try { await api('POST', `/api/people/${id}/status`, { kind: e.target.value }); }
+  catch (err) { $('person-error').textContent = err.message; }
   refresh();
 };
 
@@ -370,6 +397,6 @@ $('q-form').onsubmit = async (e) => {
   } catch (err) { $('q-error').textContent = err.message; }
 };
 
-refresh().finally(endSplash);
-setInterval(() => { if (!document.hidden && !$('q-dialog').open && !$('del-dialog').open) refresh().catch(() => {}); }, 3000);
+refresh().then(showStartGate).finally(endSplash);
+setInterval(() => { if (!document.hidden && !$('q-dialog').open && !$('del-dialog').open && !$('pay-dialog').open) refresh().catch(() => {}); }, 3000);
 setInterval(() => { if (!document.hidden) pollThread(); }, 1200);
