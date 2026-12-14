@@ -18,8 +18,8 @@ test('check-in: questions arrive one at a time and answers land in the card with
   await handleIncoming(maria, 'Audit on Sep 30. National report on Mar 15.');
   assert.match(last(maria), /^Where are the records/);
 
-  const card = get("SELECT * FROM cards WHERE chapter_id = ? AND role = 'Treasurer'", ch.id);
-  const sections = all('SELECT * FROM sections WHERE card_id = ? ORDER BY idx', card.id);
+  const card = await get("SELECT * FROM cards WHERE chapter_id = ? AND role = 'Treasurer'", ch.id);
+  const sections = await all('SELECT * FROM sections WHERE card_id = ? ORDER BY idx', card.id);
   assert.equal(sections[0].answer, 'Collect dues by the 5th and reconcile the bank statement.');
   assert.equal(sections[0].date, today());
   assert.equal(sections[1].date, today());
@@ -27,20 +27,20 @@ test('check-in: questions arrive one at a time and answers land in the card with
 
   await handleIncoming(maria, 'the bank password is hunter2');
   assert.match(last(maria), /didn't save that/);
-  assert.equal(all('SELECT * FROM sections WHERE card_id = ? ORDER BY idx', card.id)[2].date, '2026-05-08');
+  assert.equal((await all('SELECT * FROM sections WHERE card_id = ? ORDER BY idx', card.id))[2].date, '2026-05-08');
 
   await handleIncoming(maria, 'Reimbursement sheet in Drive. Bank login is in the chapter password manager.');
   await handleIncoming(maria, 'Graduate advisor.');
   await handleIncoming(maria, 'Start the audit early.');
   assert.match(last(maria), /^Thanks, Maria\. Your answers are saved in the Treasurer role card: /);
   assert.match(last(maria), new RegExp(`/card/${card.id}`));
-  assert.equal(get('SELECT status FROM checkins').status, 'done');
+  assert.equal((await get('SELECT status FROM checkins')).status, 'done');
 
   // "OK" after the check-in is not a question, so nothing goes to the advisor.
   const before = sent(maria).length;
   await handleIncoming(maria, 'OK');
   assert.equal(sent(maria).length, before);
-  assert.equal(all("SELECT * FROM pending WHERE status = 'open'").length, 0);
+  assert.equal((await all("SELECT * FROM pending WHERE status = 'open'")).length, 0);
 });
 
 test('saved answer comes back word for word with source and date', async () => {
@@ -59,7 +59,7 @@ test('new question goes to the advisor; the reply is forwarded, saved, and insta
   await handleIncoming(advisor, 'Yes. Request a certificate of insurance from nationals 3 weeks before.');
   assert.equal(last(dani), 'Advisor: Yes. Request a certificate of insurance from nationals 3 weeks before.');
 
-  const row = get('SELECT * FROM answers WHERE chapter_id = ?', ch.id);
+  const row = await get('SELECT * FROM answers WHERE chapter_id = ?', ch.id);
   assert.equal(row.question, 'do we need insurance for the step show?');
   assert.equal(row.date, today());
   assert.equal(row.category, 'Risk & insurance');
@@ -67,7 +67,7 @@ test('new question goes to the advisor; the reply is forwarded, saved, and insta
 
   await handleIncoming(maria, 'Do we need insurance for the step show?');
   assert.match(last(maria), new RegExp(`^From Dr\\. Simone Ellis \\(graduate advisor\\) \\(${fmtMonthYear(today())}\\): Yes\\. Request a certificate of insurance from nationals 3 weeks before\\. All chapter answers: http`));
-  assert.equal(all("SELECT * FROM pending WHERE chapter_id = ? AND status = 'open'", ch.id).length, 0);
+  assert.equal((await all("SELECT * FROM pending WHERE chapter_id = ? AND status = 'open'", ch.id)).length, 0);
 });
 
 test('PRIVATE advisor replies are forwarded but not saved', async () => {
@@ -76,14 +76,14 @@ test('PRIVATE advisor replies are forwarded but not saved', async () => {
   await handleIncoming(advisor, 'PRIVATE It was a conduct case, call me and I will explain.');
   assert.equal(last(dani), 'Advisor: It was a conduct case, call me and I will explain.\nThis reply was not saved.');
   assert.match(last(advisor), /Not saved/);
-  assert.equal(all('SELECT * FROM answers WHERE chapter_id = ?', ch.id).length, 0);
+  assert.equal((await all('SELECT * FROM answers WHERE chapter_id = ?', ch.id)).length, 0);
 });
 
 test('two open questions: #id picks which one the advisor answers', async () => {
   const { ch, dani, maria, advisor } = await demoChapter();
   await handleIncoming(dani, 'can we book the gym for probate?');
   await handleIncoming(maria, 'is alcohol allowed at the formal?');
-  const [first, second] = all("SELECT * FROM pending WHERE chapter_id = ? ORDER BY id", ch.id);
+  const [first, second] = await all("SELECT * FROM pending WHERE chapter_id = ? ORDER BY id", ch.id);
   await handleIncoming(advisor, `#${second.id} No, never at chapter events.`);
   assert.match(last(maria), /No, never at chapter events/);
   assert.match(last(advisor), new RegExp(`Still open, #${first.id}`));
@@ -93,8 +93,8 @@ test('two open questions: #id picks which one the advisor answers', async () => 
 
 test('an answer over two years old says so', async () => {
   const { ch, dani } = await demoChapter();
-  const card = get("SELECT * FROM cards WHERE chapter_id = ? AND role = 'Treasurer'", ch.id);
-  run("UPDATE sections SET date = '2023-05-08' WHERE card_id = ?", card.id);
+  const card = await get("SELECT * FROM cards WHERE chapter_id = ? AND role = 'Treasurer'", ch.id);
+  await run("UPDATE sections SET date = '2023-05-08' WHERE card_id = ?", card.id);
   await handleIncoming(dani, "where are last year's reimbursements?");
   assert.match(last(dani), /^From the Treasurer role card \(May 2023\)/);
   assert.match(last(dani), /\nThis answer is over two years old and may be out of date\.$/);

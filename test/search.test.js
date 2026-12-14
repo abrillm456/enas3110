@@ -38,7 +38,7 @@ test('20 realistic questions behave as expected', async () => {
 
   const wrong = [];
   for (const [q, expected] of CASES) {
-    const hit = search(ch, q, 'Treasurer');
+    const hit = await search(ch, q, 'Treasurer');
     const got = hit ? hit.source : null;
     const ok = expected === null ? got === null : Boolean(got && got.includes(expected));
     if (!ok) wrong.push(`"${q}" -> ${got || 'advisor'} (expected ${expected || 'advisor'})`);

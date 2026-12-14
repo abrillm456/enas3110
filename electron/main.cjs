@@ -68,6 +68,9 @@ async function startServer() {
   const config = readSeedConfig();
   const port = await freePort();
   base = `http://127.0.0.1:${port}`;
+  // The desktop app always keeps its data in its own local file, never in a hosted database.
+  delete process.env.TURSO_DATABASE_URL;
+  delete process.env.TURSO_AUTH_TOKEN;
   Object.assign(process.env, {
     PORT: String(port),
     HOST: '127.0.0.1', // never reachable from other computers on the network

@@ -67,12 +67,12 @@ export function rank(question, pieces, askerRole) {
     .sort((a, b) => b.score - a.score || b.coverage - a.coverage || (a.date < b.date ? 1 : -1));
 }
 
-export function piecesFor(chapter) {
+export async function piecesFor(chapter) {
   const pieces = [];
-  const cards = all('SELECT * FROM cards WHERE chapter_id = ?', chapter.id);
+  const cards = await all('SELECT * FROM cards WHERE chapter_id = ?', chapter.id);
   for (const card of cards) {
     const questions = cardQuestions(card);
-    for (const s of all('SELECT * FROM sections WHERE card_id = ?', card.id)) {
+    for (const s of await all('SELECT * FROM sections WHERE card_id = ?', card.id)) {
       pieces.push({
         title: `${SECTION_TITLES[s.idx]} ${questions[s.idx] || ''}`,
         body: `${s.answer} ${card.role}`,
@@ -86,7 +86,7 @@ export function piecesFor(chapter) {
       });
     }
   }
-  for (const a of all('SELECT * FROM answers WHERE chapter_id = ?', chapter.id)) {
+  for (const a of await all('SELECT * FROM answers WHERE chapter_id = ?', chapter.id)) {
     pieces.push({
       title: a.question,
       body: a.answer,
@@ -104,8 +104,8 @@ export function piecesFor(chapter) {
 }
 
 /** Best saved answer for this question, or null if nothing clears the threshold. */
-export function search(chapter, question, askerRole) {
-  const [best] = rank(question, piecesFor(chapter), askerRole);
+export async function search(chapter, question, askerRole) {
+  const [best] = rank(question, await piecesFor(chapter), askerRole);
   if (!best || best.score < THRESHOLD.score || best.coverage < THRESHOLD.coverage) return null;
   return best;
 }

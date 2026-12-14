@@ -27,13 +27,13 @@ const CARD_DATE = '2026-05-08';
 
 export async function seedDemo(ch) {
   for (const p of demoPeople(ch)) {
-    if (get('SELECT 1 AS x FROM people WHERE phone = ?', p.phone)) continue;
-    run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing);
+    if (await get('SELECT 1 AS x FROM people WHERE phone = ?', p.phone)) continue;
+    await run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing);
   }
   const card = await ensureCard(ch, 'Treasurer');
-  TREASURER_CARD.forEach((answer, idx) => {
-    run('INSERT OR IGNORE INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?)', card.id, idx, answer, CARD_DATE);
-  });
-  if (!card.written_at) run('UPDATE cards SET written_by = ?, written_at = ? WHERE id = ?', 'Last year\'s treasurer', CARD_DATE, card.id);
-  await syncCard(ch, get('SELECT * FROM cards WHERE id = ?', card.id));
+  for (const [idx, answer] of TREASURER_CARD.entries()) {
+    await run('INSERT OR IGNORE INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?)', card.id, idx, answer, CARD_DATE);
+  }
+  if (!card.written_at) await run('UPDATE cards SET written_by = ?, written_at = ? WHERE id = ?', 'Last year\'s treasurer', CARD_DATE, card.id);
+  await syncCard(ch, await get('SELECT * FROM cards WHERE id = ?', card.id));
 }

@@ -19,21 +19,21 @@ export const provider = process.env.MESSAGING_PROVIDER || (SID && TOKEN && FROM 
 export const CONSENT_TEXT = "I agree to receive text messages from Eutaktos about my chapter's officer handoff, including reminders, questions and replies. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Consent is optional and is not a condition of any purchase or membership.";
 
 export const consentRequired = provider === 'twilio';
-export const hasConsent = (phone) => Boolean(get('SELECT 1 AS x FROM sms_consent WHERE phone = ? AND revoked_at IS NULL', phone));
+export const hasConsent = async (phone) => Boolean(await get('SELECT 1 AS x FROM sms_consent WHERE phone = ? AND revoked_at IS NULL', phone));
 /** Whether sendMessage will actually send to this number. */
-export const canText = (phone) => !consentRequired || hasConsent(phone);
+export const canText = async (phone) => !consentRequired || (await hasConsent(phone));
 
 const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
 /** Save an opt-in from the public form. Nothing is stored unless the box is ticked. */
-export function submitOptIn({ name, chapter, phone, agree, text }) {
+export async function submitOptIn({ name, chapter, phone, agree, text }) {
   if (!agree) return { ok: true, saved: false };
   const clean = { name: squash(name).slice(0, 80), chapter: squash(chapter).slice(0, 80), phone: normalizePhone(phone) };
   if (!clean.name || !clean.chapter) return { ok: false, error: 'Enter your name and your chapter.' };
   if (!clean.phone) return { ok: false, error: "That phone number doesn't look right. Use 10 digits, like 203 555 0101." };
   // The person must have seen the current wording, not an older copy of the page.
   if (squash(text) !== CONSENT_TEXT) return { ok: false, error: 'This page is out of date. Reload it and try again.' };
-  run(
+  await run(
     `INSERT INTO sms_consent (phone, name, chapter, consent_text, consented_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(phone) DO UPDATE SET name = excluded.name, chapter = excluded.chapter, consent_text = excluded.consent_text, consented_at = excluded.consented_at, revoked_at = NULL`,
     clean.phone, clean.name, clean.chapter, CONSENT_TEXT, new Date().toISOString(),
@@ -63,7 +63,7 @@ export async function sendMessage(to, text) {
     record(to, 'out', text);
     return true;
   }
-  if (!hasConsent(to)) {
+  if (!(await hasConsent(to))) {
     console.log(`Not sent to ***${String(to).slice(-4)}: no recorded SMS consent.`);
     return false;
   }

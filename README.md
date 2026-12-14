@@ -49,7 +49,27 @@ Copy `.env.example` to `.env` and fill in what you have. Each part switches on b
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | Real SMS replaces the phone panel. Point the number's incoming-message webhook at `<APP_BASE_URL>/webhooks/twilio`. |
 | `STRIPE_PAYMENT_LINK` | Shows the "Pay $50" button in Settings. |
 | `SESSION_SECRET` | Optional. Keeps admin sign-ins valid across restarts. If blank, the app makes one and keeps it in the database. |
-| `DATABASE_PATH` | Where the SQLite file lives (default `data/eutaktos.db`). Point it at storage that survives restarts. |
+| `DATABASE_PATH` | Where the local SQLite file lives (default `data/eutaktos.db`). Used only when `TURSO_DATABASE_URL` is blank. |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Keep the database in Turso instead of a local file, for a host whose disk is wiped on restart. Blank = the local file. |
+
+## Database
+
+Everything the app saves is in one SQLite-compatible database, with the same tables either way.
+
+- **Local file (default).** Development, `npm test` and the desktop app use `DATABASE_PATH`. The desktop app always uses its own local file, even if Turso variables are set.
+- **Turso.** Set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` and the app uses that database instead. The tables are created on first start. If the settings are wrong, the app stops at start-up and says so.
+
+Create a free Turso database:
+
+1. Sign up at [turso.tech](https://turso.tech/) and open the dashboard.
+2. **Create database**. Name it `eutaktos` and pick the location closest to your host.
+3. Open the database and copy its URL. It looks like `libsql://eutaktos-<your-org>.turso.io`. This is `TURSO_DATABASE_URL`.
+4. On the same page, create a token with **read and write** access and copy it. This is `TURSO_AUTH_TOKEN`. It is shown once.
+5. Put both in your host's environment variables. Never put them in the repository or in `.env.example`.
+
+With the Turso command line instead: `turso auth login`, `turso db create eutaktos`, `turso db show eutaktos --url`, `turso db tokens create eutaktos`.
+
+Check Turso's pricing page for the free plan's limits. The signed-in dashboard refreshes every few seconds, so leaving it open reads from the database all day. Building the desktop app (`npm run desktop:seed`) reads the local file only.
 
 ## Texting and consent
 

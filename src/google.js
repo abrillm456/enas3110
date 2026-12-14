@@ -43,7 +43,7 @@ async function accessToken(ch) {
   const t = await tokenRequest({ refresh_token: ch.refresh_token, grant_type: 'refresh_token' });
   ch.access_token = t.access_token;
   ch.token_expiry = Date.now() + t.expires_in * 1000;
-  run('UPDATE chapters SET access_token = ?, token_expiry = ? WHERE id = ?', ch.access_token, ch.token_expiry, ch.id);
+  await run('UPDATE chapters SET access_token = ?, token_expiry = ? WHERE id = ?', ch.access_token, ch.token_expiry, ch.id);
   return ch.access_token;
 }
 

@@ -24,15 +24,15 @@ const optIn = (phone, over = {}) => submitOptIn({ name: 'Maria Santos', chapter:
 
 let n = 0;
 const nextPhone = () => `+1203555${String(1000 + ++n)}`;
-function chapterWith(...people) {
-  const { lastInsertRowid: id } = run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Consent Test', 'local')", newToken());
+async function chapterWith(...people) {
+  const { lastInsertRowid: id } = await run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Consent Test', 'local')", newToken());
   for (const [name, phone, role, flags = {}] of people) {
-    run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', id, name, phone, role, flags.advisor ? 1 : 0, flags.outgoing ? 1 : 0);
+    await run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', id, name, phone, role, flags.advisor ? 1 : 0, flags.outgoing ? 1 : 0);
   }
-  return get('SELECT * FROM chapters WHERE id = ?', id);
+  return await get('SELECT * FROM chapters WHERE id = ?', id);
 }
 
-test('real SMS is on in this file', () => {
+test('real SMS is on in this file', async () => {
   assert.equal(provider, 'twilio');
 });
 
@@ -42,18 +42,18 @@ test('nothing is sent to a number without recorded consent', async () => {
   assert.equal(to(phone).length, 0);
 });
 
-test('unchecked box saves nothing', () => {
+test('unchecked box saves nothing', async () => {
   const phone = nextPhone();
-  const r = optIn(phone, { agree: false });
+  const r = await optIn(phone, { agree: false });
   assert.deepEqual(r, { ok: true, saved: false });
-  assert.equal(get('SELECT * FROM sms_consent WHERE phone = ?', phone), undefined);
+  assert.equal(await get('SELECT * FROM sms_consent WHERE phone = ?', phone), undefined);
 });
 
 test('checked box stores the number, a timestamp and the exact wording, and texts then go out', async () => {
   const phone = nextPhone();
   const before = Date.now();
-  assert.deepEqual(optIn(phone), { ok: true, saved: true });
-  const row = get('SELECT * FROM sms_consent WHERE phone = ?', phone);
+  assert.deepEqual(await optIn(phone), { ok: true, saved: true });
+  const row = await get('SELECT * FROM sms_consent WHERE phone = ?', phone);
   assert.equal(row.phone, phone);
   assert.equal(row.consent_text, CONSENT_TEXT);
   assert.ok(Date.parse(row.consented_at) >= before - 1000);
@@ -62,50 +62,50 @@ test('checked box stores the number, a timestamp and the exact wording, and text
   assert.equal(to(phone)[0].body, 'hello');
 });
 
-test('the form needs a valid number, a name and the current wording', () => {
-  assert.match(optIn('12', {}).error, /phone number/);
-  assert.match(optIn(nextPhone(), { name: ' ' }).error, /name/);
-  assert.match(optIn(nextPhone(), { text: 'I agree to something else.' }).error, /out of date/);
-  assert.equal(get('SELECT COUNT(*) AS n FROM sms_consent WHERE phone = ?', '+112').n, 0);
+test('the form needs a valid number, a name and the current wording', async () => {
+  assert.match((await optIn('12', {})).error, /phone number/);
+  assert.match((await optIn(nextPhone(), { name: ' ' })).error, /name/);
+  assert.match((await optIn(nextPhone(), { text: 'I agree to something else.' })).error, /out of date/);
+  assert.equal((await get('SELECT COUNT(*) AS n FROM sms_consent WHERE phone = ?', '+112')).n, 0);
 });
 
-test('the number is saved in one format however it is typed', () => {
+test('the number is saved in one format however it is typed', async () => {
   const p = nextPhone();
   const typed = `(${p.slice(2, 5)}) ${p.slice(5, 8)}-${p.slice(8)}`;
-  assert.equal(optIn(typed).saved, true);
-  assert.equal(hasConsent(p), true);
+  assert.equal((await optIn(typed)).saved, true);
+  assert.equal(await hasConsent(p), true);
 });
 
 test('STOP revokes consent, is not treated as a question, and signing up again restores it', async () => {
   const phone = nextPhone();
-  chapterWith(['Dani Lee', phone, 'Treasurer']);
-  optIn(phone);
+  await chapterWith(['Dani Lee', phone, 'Treasurer']);
+  await optIn(phone);
   await handleIncoming(phone, 'Stop');
-  assert.equal(hasConsent(phone), false);
-  assert.equal(get('SELECT revoked_at FROM sms_consent WHERE phone = ?', phone).revoked_at !== null, true);
-  assert.equal(get('SELECT COUNT(*) AS n FROM pending').n, 0);
+  assert.equal(await hasConsent(phone), false);
+  assert.equal((await get('SELECT revoked_at FROM sms_consent WHERE phone = ?', phone)).revoked_at !== null, true);
+  assert.equal((await get('SELECT COUNT(*) AS n FROM pending')).n, 0);
   assert.equal(to(phone).length, 0, 'the app sends no reply of its own to STOP');
   assert.equal(await sendMessage(phone, 'hello'), false);
-  optIn(phone);
-  assert.equal(hasConsent(phone), true);
+  await optIn(phone);
+  assert.equal(await hasConsent(phone), true);
 });
 
 test('HELP is left to Twilio and is not sent to the advisor', async () => {
   const phone = nextPhone();
-  chapterWith(['Dani Lee', phone, 'Treasurer']);
-  optIn(phone);
+  await chapterWith(['Dani Lee', phone, 'Treasurer']);
+  await optIn(phone);
   await handleIncoming(phone, 'HELP');
-  assert.equal(get('SELECT COUNT(*) AS n FROM pending').n, 0);
+  assert.equal((await get('SELECT COUNT(*) AS n FROM pending')).n, 0);
   assert.equal(to(phone).length, 0);
 });
 
 test('adding an officer who has not opted in sends no welcome', async () => {
   const phone = nextPhone();
-  const ch = chapterWith(['New Officer', phone, 'Secretary']);
-  await sendWelcome(get('SELECT * FROM people WHERE phone = ?', phone));
+  const ch = await chapterWith(['New Officer', phone, 'Secretary']);
+  await sendWelcome(await get('SELECT * FROM people WHERE phone = ?', phone));
   assert.equal(to(phone).length, 0);
-  optIn(phone);
-  await sendWelcome(get('SELECT * FROM people WHERE phone = ?', phone));
+  await optIn(phone);
+  await sendWelcome(await get('SELECT * FROM people WHERE phone = ?', phone));
   assert.match(to(phone)[0].body, /^Hi New, this is your chapter's Eutaktos\./);
   assert.ok(ch);
 });
@@ -113,26 +113,26 @@ test('adding an officer who has not opted in sends no welcome', async () => {
 test('check-in texts only outgoing officers who opted in, and starts nothing for the rest', async () => {
   const yes = nextPhone();
   const no = nextPhone();
-  const ch = chapterWith(['Maria Santos', yes, 'Treasurer', { outgoing: true }], ['Sam Park', no, 'Secretary', { outgoing: true }]);
-  optIn(yes);
+  const ch = await chapterWith(['Maria Santos', yes, 'Treasurer', { outgoing: true }], ['Sam Park', no, 'Secretary', { outgoing: true }]);
+  await optIn(yes);
   assert.equal(await startCheckin(ch), 1);
   assert.match(to(yes)[0].body, /^Your term as treasurer ends soon\./);
   assert.equal(to(no).length, 0);
-  assert.equal(get("SELECT COUNT(*) AS n FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.phone = ?", no).n, 0);
+  assert.equal((await get("SELECT COUNT(*) AS n FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.phone = ?", no)).n, 0);
 });
 
 test('a question that needs an advisor who has not opted in is not queued', async () => {
   const asker = nextPhone();
   const advisor = nextPhone();
-  chapterWith(['Dani Lee', asker, 'Treasurer'], ['Dr. Ellis', advisor, 'Graduate advisor', { advisor: true }]);
-  optIn(asker);
+  await chapterWith(['Dani Lee', asker, 'Treasurer'], ['Dr. Ellis', advisor, 'Graduate advisor', { advisor: true }]);
+  await optIn(asker);
   await handleIncoming(asker, 'do we need insurance for the step show?');
   assert.equal(to(advisor).length, 0);
-  assert.equal(get("SELECT COUNT(*) AS n FROM pending WHERE status = 'open'").n, 0);
+  assert.equal((await get("SELECT COUNT(*) AS n FROM pending WHERE status = 'open'")).n, 0);
   assert.match(to(asker).at(-1).body, /advisor hasn't agreed to receive texts/);
 });
 
-test('the /sms page shows the exact consent wording, unchecked and not required', () => {
+test('the /sms page shows the exact consent wording, unchecked and not required', async () => {
   const html = readFileSync(new URL('../public/sms.html', import.meta.url), 'utf8');
   const shown = html.match(/<span id="consent-text">([\s\S]*?)<\/span>/)[1].replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
   assert.equal(shown, CONSENT_TEXT);
@@ -140,7 +140,7 @@ test('the /sms page shows the exact consent wording, unchecked and not required'
   assert.doesNotMatch(box, /\b(checked|required)\b/);
 });
 
-test('privacy and terms carry the required statements', () => {
+test('privacy and terms carry the required statements', async () => {
   const read = (f) => readFileSync(new URL(`../public/${f}`, import.meta.url), 'utf8');
   assert.match(read('privacy.html'), /do not share mobile numbers or SMS consent with third parties or affiliates for marketing/);
   const terms = read('terms.html');
