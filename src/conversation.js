@@ -41,14 +41,14 @@ async function route(from, text) {
   if (!phone || !body) return;
   recordIncoming(phone, body);
   const keyword = body.toUpperCase().replace(/[^A-Z]/g, '');
-  if (STOP_WORDS.has(keyword)) return revokeConsent(phone);
+  if (STOP_WORDS.has(keyword)) return await revokeConsent(phone);
   if (CARRIER_WORDS.has(keyword)) return;
-  const person = get('SELECT * FROM people WHERE phone = ?', phone);
+  const person = await get('SELECT * FROM people WHERE phone = ?', phone);
   if (!person) {
     return sendMessage(phone, "This number isn't registered with a chapter on Eutaktos. Ask your chapter president to add you.");
   }
   if (person.is_advisor) return advisorReply(person, body);
-  const checkin = get("SELECT * FROM checkins WHERE person_id = ? AND status = 'active'", person.id);
+  const checkin = await get("SELECT * FROM checkins WHERE person_id = ? AND status = 'active'", person.id);
   if (checkin) return checkinAnswer(person, checkin, body);
   if (JUST_ACK.test(body)) return;
   return question(person, body);
@@ -57,7 +57,7 @@ async function route(from, text) {
 // ---------- Setup ----------
 
 export async function sendWelcome(person) {
-  const ch = chapterOf(person);
+  const ch = await chapterOf(person);
   const text = person.is_advisor
     ? `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact. When an officer asks a question with no saved answer, I'll text it to you. Just reply to answer. Reply PRIVATE if it shouldn't be saved.`
     : `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact and text it any question about your role.`;
@@ -76,16 +76,16 @@ const askText = (questions, idx) => questions[idx];
 
 /** Start (or restart) the check-in for every outgoing officer. Returns how many were texted. */
 export async function startCheckin(ch) {
-  const officers = all('SELECT * FROM people WHERE chapter_id = ? AND is_outgoing = 1 AND is_advisor = 0', ch.id);
+  const officers = await all('SELECT * FROM people WHERE chapter_id = ? AND is_outgoing = 1 AND is_advisor = 0', ch.id);
   let started = 0;
   for (const p of officers) {
     // No consent, no text, and no check-in marked as started for someone who never got it.
-    if (!canText(p.phone)) continue;
+    if (!(await canText(p.phone))) continue;
     const card = await ensureCard(ch, p.role);
     const questions = cardQuestions(card);
     const first = nextQuestion(questions, -1);
     if (first < 0) continue;
-    run(
+    await run(
       "INSERT INTO checkins (person_id, card_id, q_index, status) VALUES (?, ?, ?, 'active') ON CONFLICT(person_id) DO UPDATE SET card_id = excluded.card_id, q_index = excluded.q_index, status = 'active'",
       p.id, card.id, first,
     );
@@ -99,8 +99,8 @@ export async function startCheckin(ch) {
 }
 
 async function checkinAnswer(person, checkin, body) {
-  const ch = chapterOf(person);
-  const card = get('SELECT * FROM cards WHERE id = ?', checkin.card_id);
+  const ch = await chapterOf(person);
+  const card = await get('SELECT * FROM cards WHERE id = ?', checkin.card_id);
   const questions = cardQuestions(card);
 
   if (LOOKS_LIKE_PASSWORD.test(body)) {
@@ -110,19 +110,19 @@ async function checkinAnswer(person, checkin, body) {
   // Pick up edits made in the Google Doc first, so writing this answer doesn't undo them.
   await pullCard(ch, card);
   const date = today();
-  run(
+  await run(
     'INSERT INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, idx) DO UPDATE SET answer = excluded.answer, date = excluded.date',
     card.id, checkin.q_index, body, date,
   );
-  run('UPDATE cards SET written_by = ?, written_at = ? WHERE id = ?', person.name, date, card.id);
+  await run('UPDATE cards SET written_by = ?, written_at = ? WHERE id = ?', person.name, date, card.id);
   await syncCard(ch, { ...card, written_by: person.name, written_at: date });
 
   const next = nextQuestion(questions, checkin.q_index);
   if (next >= 0) {
-    run('UPDATE checkins SET q_index = ? WHERE person_id = ?', next, person.id);
+    await run('UPDATE checkins SET q_index = ? WHERE person_id = ?', next, person.id);
     return sendMessage(person.phone, askText(questions, next));
   }
-  run("UPDATE checkins SET status = 'done' WHERE person_id = ?", person.id);
+  await run("UPDATE checkins SET status = 'done' WHERE person_id = ?", person.id);
   const saved = `Thanks, ${firstName(person)}. Your answers are saved in the ${card.role} role card: ${cardUrl(card)}`;
   // Only a Google Doc can be edited by the officer; the demo chapter's card is a page in this app.
   return sendMessage(person.phone, card.doc_id ? `${saved}. Reply OK, or edit anything in the doc.` : saved);
@@ -136,9 +136,9 @@ function twoYearsAgo() {
 }
 
 async function question(person, body) {
-  const ch = chapterOf(person);
+  const ch = await chapterOf(person);
   await pullFromDrive(ch);
-  const hit = search(ch, body, person.role);
+  const hit = await search(ch, body, person.role);
   if (hit) {
     const from = hit.kind === 'card'
       ? `From the ${hit.role} role card (${fmtMonthYear(hit.date)})`
@@ -147,16 +147,16 @@ async function question(person, body) {
     const old = hit.date < twoYearsAgo() ? '\nThis answer is over two years old and may be out of date.' : '';
     return sendMessage(person.phone, `${from}: ${sentence(hit.text)} ${link}: ${hit.url}${old}`);
   }
-  const advisor = get('SELECT * FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id);
+  const advisor = await get('SELECT * FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id);
   if (!advisor) {
     return sendMessage(person.phone, 'No saved answer yet, and your chapter has no graduate advisor on file. Ask your chapter president to add one.');
   }
-  if (!canText(advisor.phone)) {
+  if (!(await canText(advisor.phone))) {
     return sendMessage(person.phone, "No saved answer yet, and your graduate advisor hasn't agreed to receive texts from Eutaktos. Ask your chapter president.");
   }
-  const { lastInsertRowid: id } = run('INSERT INTO pending (chapter_id, asker_id, question, sent_at) VALUES (?, ?, ?, ?)', ch.id, person.id, body, new Date().toISOString());
+  const { lastInsertRowid: id } = await run('INSERT INTO pending (chapter_id, asker_id, question, sent_at) VALUES (?, ?, ?, ?)', ch.id, person.id, body, new Date().toISOString());
   await sendMessage(person.phone, "No saved answer yet. I've sent this to your graduate advisor; the reply will come here.");
-  const open = get("SELECT COUNT(*) AS n FROM pending WHERE chapter_id = ? AND status = 'open'", ch.id).n;
+  const open = (await get("SELECT COUNT(*) AS n FROM pending WHERE chapter_id = ? AND status = 'open'", ch.id)).n;
   const how = open > 1
     ? `You have ${open} open questions. Start your reply with #${id} to answer this one.`
     : 'Just reply to answer.';
@@ -166,8 +166,8 @@ async function question(person, body) {
 // ---------- Advisor answers ----------
 
 async function advisorReply(advisor, body) {
-  const ch = chapterOf(advisor);
-  const open = all("SELECT * FROM pending WHERE chapter_id = ? AND status = 'open' ORDER BY id", ch.id);
+  const ch = await chapterOf(advisor);
+  const open = await all("SELECT * FROM pending WHERE chapter_id = ? AND status = 'open' ORDER BY id", ch.id);
   if (!open.length) {
     return sendMessage(advisor.phone, "There are no open questions right now. I'll text you when an officer asks something the chapter has no saved answer for.");
   }
@@ -188,8 +188,8 @@ async function advisorReply(advisor, body) {
     return sendMessage(advisor.phone, "I didn't send or save that, because it looks like it has a password in it. Say where the login is kept instead, or add the word PRIVATE to send it without saving.");
   }
 
-  const asker = get('SELECT * FROM people WHERE id = ?', target.asker_id);
-  run("UPDATE pending SET status = 'answered' WHERE id = ?", target.id);
+  const asker = await get('SELECT * FROM people WHERE id = ?', target.asker_id);
+  await run("UPDATE pending SET status = 'answered' WHERE id = ?", target.id);
   const date = today();
 
   if (isPrivate) {
@@ -208,7 +208,7 @@ async function advisorReply(advisor, body) {
   const rest = open.filter((p) => p.id !== target.id);
   if (rest.length) {
     const next = rest[0];
-    const who = get('SELECT * FROM people WHERE id = ?', next.asker_id);
+    const who = await get('SELECT * FROM people WHERE id = ?', next.asker_id);
     await sendMessage(advisor.phone, `Still open, #${next.id} from the ${roleName(who.role)}: "${next.question}"`);
   }
 }

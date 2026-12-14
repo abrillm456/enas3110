@@ -38,14 +38,14 @@ test('parseRows skips blank rows and reads dates', () => {
 });
 
 test('a question is answered from the Google Doc and the sheet as they are now', async (t) => {
-  const { lastInsertRowid: id } = run(
+  const { lastInsertRowid: id } = await run(
     "INSERT INTO chapters (token, name, storage, google_email, access_token, token_expiry, folder_id, sheet_id) VALUES (?, 'Drive Chapter', 'google', 'chapter@example.org', 'tok', ?, 'folder1', 'sheet1')",
     newToken(), Date.now() + 3600_000,
   );
-  run("INSERT INTO cards (id, chapter_id, role, doc_id, written_by, written_at) VALUES ('drivecard', ?, 'Treasurer', 'doc1', 'Maria Santos', '2026-05-08')", id);
-  run("INSERT INTO sections (card_id, idx, answer, date) VALUES ('drivecard', 2, 'Reimbursement sheet in Drive.', '2026-05-08')");
-  run("INSERT INTO people (chapter_id, name, phone, role) VALUES (?, 'Dani Okafor', '+12035558801', 'Treasurer')", id);
-  run("INSERT INTO people (chapter_id, name, phone, role, is_advisor) VALUES (?, 'Dr. Simone Ellis', '+12035558802', 'Graduate advisor', 1)", id);
+  await run("INSERT INTO cards (id, chapter_id, role, doc_id, written_by, written_at) VALUES ('drivecard', ?, 'Treasurer', 'doc1', 'Maria Santos', '2026-05-08')", id);
+  await run("INSERT INTO sections (card_id, idx, answer, date) VALUES ('drivecard', 2, 'Reimbursement sheet in Drive.', '2026-05-08')");
+  await run("INSERT INTO people (chapter_id, name, phone, role) VALUES (?, 'Dani Okafor', '+12035558801', 'Treasurer')", id);
+  await run("INSERT INTO people (chapter_id, name, phone, role, is_advisor) VALUES (?, 'Dr. Simone Ellis', '+12035558802', 'Graduate advisor', 1)", id);
 
   // What the chapter has in Drive right now: an edited card and a row typed into the sheet.
   const para = (text) => ({ paragraph: { elements: [{ textRun: { content: text + '\n' } }] } });
@@ -60,11 +60,11 @@ test('a question is answered from the Google Doc and the sheet as they are now',
 
   await handleIncoming('+12035558801', "where are last year's reimbursements?");
   assert.match(last('+12035558801'), /^From the Treasurer role card \(\w+ \d{4}\): Reimbursements moved to the Finance 2027 folder\. Full card: https:\/\/docs\.google\.com\/document\/d\/doc1\/edit$/);
-  assert.equal(get("SELECT * FROM sections WHERE card_id = 'drivecard' AND idx = 2").date, today());
+  assert.equal((await get("SELECT * FROM sections WHERE card_id = 'drivecard' AND idx = 2")).date, today());
 
   await handleIncoming('+12035558801', 'how do we reserve a room for meetings?');
   assert.match(last('+12035558801'), /^From Dr\. Simone Ellis \(graduate advisor\) \(December 2026\): Through the campus events portal\. All chapter answers: https:\/\/docs\.google\.com\/spreadsheets\/d\/sheet1\/edit$/);
-  assert.equal(all('SELECT * FROM answers WHERE chapter_id = ?', id).length, 1);
+  assert.equal((await all('SELECT * FROM answers WHERE chapter_id = ?', id)).length, 1);
   assert.ok(calls.every((c) => c.startsWith('GET ')), 'answering a question only reads from Drive');
-  assert.equal(get('SELECT sync_error FROM chapters WHERE id = ?', id).sync_error, null);
+  assert.equal((await get('SELECT sync_error FROM chapters WHERE id = ?', id)).sync_error, null);
 });

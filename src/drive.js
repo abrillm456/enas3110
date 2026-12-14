@@ -25,10 +25,10 @@ async function sync(ch, fn) {
   if (ch.storage !== 'google') return;
   try {
     await fn();
-    if (ch.sync_error) run('UPDATE chapters SET sync_error = NULL WHERE id = ?', ch.id);
+    if (ch.sync_error) await run('UPDATE chapters SET sync_error = NULL WHERE id = ?', ch.id);
   } catch (err) {
     console.error('Drive sync failed:', err.message);
-    run('UPDATE chapters SET sync_error = ? WHERE id = ?', err.message, ch.id);
+    await run('UPDATE chapters SET sync_error = ? WHERE id = ?', err.message, ch.id);
   }
 }
 
@@ -37,28 +37,28 @@ export async function ensureChapterFiles(ch) {
   await sync(ch, async () => {
     if (!ch.folder_id) {
       ch.folder_id = await google.createFolder(ch, 'Eutaktos');
-      run('UPDATE chapters SET folder_id = ? WHERE id = ?', ch.folder_id, ch.id);
+      await run('UPDATE chapters SET folder_id = ? WHERE id = ?', ch.folder_id, ch.id);
     }
     if (!ch.sheet_id) {
       ch.sheet_id = await google.createSheet(ch, 'Chapter answers', ch.folder_id, SHEET_HEADER);
-      run('UPDATE chapters SET sheet_id = ? WHERE id = ?', ch.sheet_id, ch.id);
+      await run('UPDATE chapters SET sheet_id = ? WHERE id = ?', ch.sheet_id, ch.id);
     }
   });
 }
 
 /** The role card for a role, created on first use (one Google Doc per role). */
 export async function ensureCard(ch, role) {
-  let card = get('SELECT * FROM cards WHERE chapter_id = ? AND role = ? COLLATE NOCASE', ch.id, role);
+  let card = await get('SELECT * FROM cards WHERE chapter_id = ? AND role = ? COLLATE NOCASE', ch.id, role);
   if (!card) {
     const id = newToken();
-    run('INSERT INTO cards (id, chapter_id, role) VALUES (?, ?, ?)', id, ch.id, role);
-    card = get('SELECT * FROM cards WHERE id = ?', id);
+    await run('INSERT INTO cards (id, chapter_id, role) VALUES (?, ?, ?)', id, ch.id, role);
+    card = await get('SELECT * FROM cards WHERE id = ?', id);
   }
   if (ch.storage === 'google' && !card.doc_id) {
     await ensureChapterFiles(ch);
     await sync(ch, async () => {
       card.doc_id = await google.createDoc(ch, cardTitle(card), ch.folder_id);
-      run('UPDATE cards SET doc_id = ? WHERE id = ?', card.doc_id, card.id);
+      await run('UPDATE cards SET doc_id = ? WHERE id = ?', card.doc_id, card.id);
     });
     await syncCard(ch, card);
   }
@@ -67,16 +67,16 @@ export async function ensureCard(ch, role) {
 
 /** Delete a role card: its answers leave the app, and its Google Doc goes to the Drive trash. */
 export async function deleteCard(ch, card) {
-  run('DELETE FROM checkins WHERE card_id = ?', card.id);
-  run('DELETE FROM sections WHERE card_id = ?', card.id);
-  run('DELETE FROM cards WHERE id = ?', card.id);
+  await run('DELETE FROM checkins WHERE card_id = ?', card.id);
+  await run('DELETE FROM sections WHERE card_id = ?', card.id);
+  await run('DELETE FROM cards WHERE id = ?', card.id);
   if (ch.storage === 'google' && card.doc_id) await sync(ch, () => google.trashFile(ch, card.doc_id));
 }
 
 /** Write the card's current sections into its Google Doc. */
 export async function syncCard(ch, card) {
   if (!card.doc_id) return;
-  const sections = all('SELECT * FROM sections WHERE card_id = ?', card.id);
+  const sections = await all('SELECT * FROM sections WHERE card_id = ?', card.id);
   const blocks = [
     { text: cardTitle(card), style: 'TITLE' },
     { text: cardByline(card), style: 'SUBTITLE' },
@@ -126,14 +126,14 @@ export async function pullCard(ch, card) {
   if (ch.storage !== 'google' || !card.doc_id) return;
   await sync(ch, async () => {
     const inDoc = parseCard(await google.readDoc(ch, card.doc_id));
-    const saved = all('SELECT * FROM sections WHERE card_id = ?', card.id);
+    const saved = await all('SELECT * FROM sections WHERE card_id = ?', card.id);
     for (const [idx, answer] of inDoc) {
       const old = saved.find((s) => s.idx === idx);
       if (!answer) {
-        if (old) run('DELETE FROM sections WHERE card_id = ? AND idx = ?', card.id, idx);
+        if (old) await run('DELETE FROM sections WHERE card_id = ? AND idx = ?', card.id, idx);
       } else if (!old || old.answer !== answer) {
         // An edit made in the doc is dated the day the app first sees it.
-        run(
+        await run(
           'INSERT INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?) ON CONFLICT(card_id, idx) DO UPDATE SET answer = excluded.answer, date = excluded.date',
           card.id, idx, answer, today(),
         );
@@ -159,9 +159,9 @@ export async function pullAnswers(ch) {
   if (ch.storage !== 'google' || !ch.sheet_id || ch.sync_error) return;
   await sync(ch, async () => {
     const rows = parseRows(await google.readRows(ch, ch.sheet_id));
-    run('DELETE FROM answers WHERE chapter_id = ?', ch.id);
+    await run('DELETE FROM answers WHERE chapter_id = ?', ch.id);
     for (const r of rows) {
-      run(
+      await run(
         'INSERT INTO answers (chapter_id, date, asked_by_role, question, answer, answered_by, role, category, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         ch.id, r.date, r.asked_by_role, r.question, r.answer, r.answered_by, r.role, r.category, r.source,
       );
@@ -172,13 +172,13 @@ export async function pullAnswers(ch) {
 /** Read every role card and the answers sheet again. Called before a question is answered. */
 export async function pullFromDrive(ch) {
   if (ch.storage !== 'google') return;
-  const cards = all('SELECT * FROM cards WHERE chapter_id = ? AND doc_id IS NOT NULL', ch.id);
+  const cards = await all('SELECT * FROM cards WHERE chapter_id = ? AND doc_id IS NOT NULL', ch.id);
   await Promise.all([...cards.map((card) => pullCard(ch, card)), pullAnswers(ch)]);
 }
 
 /** Add a row to Chapter answers (and to the search index, which is the answers table). */
 export async function saveAnswer(ch, row) {
-  run(
+  await run(
     'INSERT INTO answers (chapter_id, date, asked_by_role, question, answer, answered_by, role, category, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ch.id, row.date, row.asked_by_role, row.question, row.answer, row.answered_by, row.role, row.category, row.source,
   );

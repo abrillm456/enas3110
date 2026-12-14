@@ -5,8 +5,8 @@ import { thread } from '../src/messaging.js';
 let n = 0;
 /** A fresh demo chapter with its own demo officers. */
 export async function demoChapter() {
-  const { lastInsertRowid: id } = run("INSERT INTO chapters (token, name, storage) VALUES (?, ?, 'local')", newToken(), `Test Chapter ${++n}`);
-  const ch = get('SELECT * FROM chapters WHERE id = ?', id);
+  const { lastInsertRowid: id } = await run("INSERT INTO chapters (token, name, storage) VALUES (?, ?, 'local')", newToken(), `Test Chapter ${++n}`);
+  const ch = await get('SELECT * FROM chapters WHERE id = ?', id);
   await seedDemo(ch);
   const [maria, dani, advisor] = demoPeople(ch).map((p) => p.phone);
   return { ch, maria, dani, advisor };

@@ -17,6 +17,7 @@
     "dist:win": "npm run desktop:seed && electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "express": "^5.1.0"
   },
   "main": "electron/main.cjs",

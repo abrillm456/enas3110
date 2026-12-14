@@ -19,7 +19,9 @@ const secure = baseUrl().startsWith('https');
 
 // ---------- Admin session (signed cookie holding the chapter id) ----------
 
-const sign = (v) => crypto.createHmac('sha256', sessionSecret()).update(String(v)).digest('hex');
+// Read once at start-up, so signing a cookie stays a plain function.
+const SECRET = await sessionSecret();
+const sign = (v) => crypto.createHmac('sha256', SECRET).update(String(v)).digest('hex');
 const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((p) => p[0]));
 
 function setCookie(res, name, value, maxAge) {
@@ -27,22 +29,22 @@ function setCookie(res, name, value, maxAge) {
 }
 const signIn = (res, chapterId) => setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
 
-function cookieChapter(req) {
+async function cookieChapter(req) {
   const [id, mac] = (cookies(req).sid || '').split('.');
   if (!id || !mac || mac.length !== 64) return null;
   if (!crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(sign(id)))) return null;
-  return get('SELECT * FROM chapters WHERE id = ?', Number(id)) || null;
+  return (await get('SELECT * FROM chapters WHERE id = ?', Number(id))) || null;
 }
 
 // The desktop app ships already connected to one chapter's Drive (see electron/main.cjs),
 // so whoever opens it is that chapter's admin without signing in.
 const bundledEmail = process.env.BUNDLED_CHAPTER_EMAIL;
-const bundledChapter = () => (bundledEmail && get('SELECT * FROM chapters WHERE google_email = ?', bundledEmail)) || null;
+const bundledChapter = async () => (bundledEmail && (await get('SELECT * FROM chapters WHERE google_email = ?', bundledEmail))) || null;
 
-const currentChapter = (req) => cookieChapter(req) || bundledChapter();
+const currentChapter = async (req) => (await cookieChapter(req)) || (await bundledChapter());
 
-function admin(req, res, next) {
-  req.chapter = currentChapter(req);
+async function admin(req, res, next) {
+  req.chapter = await currentChapter(req);
   if (!req.chapter) return res.status(401).json({ error: 'Please sign in.' });
   next();
 }
@@ -51,13 +53,13 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 
 // ---------- Sign-in ----------
 
-app.post('/auth/demo', (req, res) => {
+app.post('/auth/demo', async (req, res) => {
   if (!demoLogin) return res.status(403).json({ error: 'The demo login is turned off.' });
   // Each visitor gets their own demo chapter, so people trying the public link
   // never see each other's officers or conversations.
-  const current = currentChapter(req);
+  const current = await currentChapter(req);
   if (current?.storage === 'local') return res.json({ ok: true });
-  const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
+  const { lastInsertRowid } = await run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
   signIn(res, lastInsertRowid);
   res.json({ ok: true });
 });
@@ -74,14 +76,14 @@ app.get('/auth/google/callback', wrap(async (req, res) => {
   const g = await exchangeCode(String(req.query.code));
   // Without the Drive permission nothing can be written, so ask again instead of half signing in.
   if (!g.driveAllowed) return res.redirect('/?error=drive');
-  let ch = get('SELECT * FROM chapters WHERE google_email = ?', g.email);
+  let ch = await get('SELECT * FROM chapters WHERE google_email = ?', g.email);
   if (!ch) {
-    const { lastInsertRowid } = run("INSERT INTO chapters (token, name, storage, google_email) VALUES (?, 'My chapter', 'google', ?)", newToken(), g.email);
-    ch = get('SELECT * FROM chapters WHERE id = ?', lastInsertRowid);
+    const { lastInsertRowid } = await run("INSERT INTO chapters (token, name, storage, google_email) VALUES (?, 'My chapter', 'google', ?)", newToken(), g.email);
+    ch = await get('SELECT * FROM chapters WHERE id = ?', lastInsertRowid);
   }
   // Google only sends a refresh token on first consent; keep the old one otherwise.
-  run('UPDATE chapters SET access_token = ?, token_expiry = ?, refresh_token = COALESCE(?, refresh_token) WHERE id = ?', g.access_token, g.expiry, g.refresh_token || null, ch.id);
-  await ensureChapterFiles(get('SELECT * FROM chapters WHERE id = ?', ch.id));
+  await run('UPDATE chapters SET access_token = ?, token_expiry = ?, refresh_token = COALESCE(?, refresh_token) WHERE id = ?', g.access_token, g.expiry, g.refresh_token || null, ch.id);
+  await ensureChapterFiles(await get('SELECT * FROM chapters WHERE id = ?', ch.id));
   signIn(res, ch.id);
   res.redirect('/?start=1');
 }));
@@ -93,20 +95,29 @@ app.post('/auth/signout', (req, res) => {
 
 // ---------- Admin API ----------
 
-app.get('/api/state', (req, res) => {
-  const ch = currentChapter(req);
+app.get('/api/state', async (req, res) => {
+  const ch = await currentChapter(req);
   const config = { googleEnabled, demoLogin, provider, sectionTitles: SECTION_TITLES, defaultQuestions: DEFAULT_QUESTIONS };
   if (!ch) return res.json({ signedIn: false, ...config });
 
-  // Consent is matched by phone number. Only people on this chapter's own list are shown.
-  const people = all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, c.consented_at AS consent_at,
-      CASE WHEN c.phone IS NULL THEN 'none' WHEN c.revoked_at IS NOT NULL THEN 'stopped' ELSE 'yes' END AS consent
-    FROM people p LEFT JOIN sms_consent c ON c.phone = p.phone
-    WHERE p.chapter_id = ? ORDER BY p.is_advisor, p.role, p.is_outgoing DESC, p.name`, ch.id);
-  const checkins = all('SELECT c.* FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.chapter_id = ?', ch.id);
-  const cards = all('SELECT * FROM cards WHERE chapter_id = ? ORDER BY role', ch.id).map((card) => {
+  // Independent reads run together: with Turso each one is a network round trip, and this page is polled.
+  const [people, checkins, cardRows, sections, answers, waiting, savedCheckin, savedAdvisor] = await Promise.all([
+    // Consent is matched by phone number. Only people on this chapter's own list are shown.
+    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, c.consented_at AS consent_at,
+        CASE WHEN c.phone IS NULL THEN 'none' WHEN c.revoked_at IS NOT NULL THEN 'stopped' ELSE 'yes' END AS consent
+      FROM people p LEFT JOIN sms_consent c ON c.phone = p.phone
+      WHERE p.chapter_id = ? ORDER BY p.is_advisor, p.role, p.is_outgoing DESC, p.name`, ch.id),
+    all('SELECT c.* FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.chapter_id = ?', ch.id),
+    all('SELECT * FROM cards WHERE chapter_id = ? ORDER BY role', ch.id),
+    all('SELECT s.card_id, s.idx, s.date FROM sections s JOIN cards c ON c.id = s.card_id WHERE c.chapter_id = ?', ch.id),
+    all('SELECT date, question, answer, answered_by, category FROM answers WHERE chapter_id = ? ORDER BY id DESC', ch.id),
+    all("SELECT q.id, q.question, q.sent_at, p.role FROM pending q JOIN people p ON p.id = q.asker_id WHERE q.chapter_id = ? AND q.status = 'open' ORDER BY q.id", ch.id),
+    get('SELECT COUNT(*) AS n FROM sections s JOIN cards c ON c.id = s.card_id WHERE c.chapter_id = ? AND s.date >= ?', ch.id, termStart()),
+    get('SELECT COUNT(*) AS n FROM answers WHERE chapter_id = ? AND date >= ?', ch.id, termStart()),
+  ]);
+  const cards = cardRows.map((card) => {
     const questions = cardQuestions(card);
-    const filled = all('SELECT idx, date FROM sections WHERE card_id = ?', card.id);
+    const filled = sections.filter((s) => s.card_id === card.id);
     const outgoing = people.find((p) => p.is_outgoing && !p.is_advisor && p.role.toLowerCase() === card.role.toLowerCase());
     const checkin = outgoing && checkins.find((c) => c.person_id === outgoing.id);
     return {
@@ -123,30 +134,25 @@ app.get('/api/state', (req, res) => {
       name: ch.name, storage: ch.storage, email: ch.google_email, paid: Boolean(ch.paid),
       folderUrl: folderUrl(ch), answersUrl: answersUrl(ch), syncError: ch.sync_error,
     },
-    people, cards,
-    answers: all('SELECT date, question, answer, answered_by, category FROM answers WHERE chapter_id = ? ORDER BY id DESC', ch.id),
-    waiting: all("SELECT q.id, q.question, q.sent_at, p.role FROM pending q JOIN people p ON p.id = q.asker_id WHERE q.chapter_id = ? AND q.status = 'open' ORDER BY q.id", ch.id),
-    savedThisTerm: {
-      checkin: get('SELECT COUNT(*) AS n FROM sections s JOIN cards c ON c.id = s.card_id WHERE c.chapter_id = ? AND s.date >= ?', ch.id, termStart()).n,
-      advisor: get('SELECT COUNT(*) AS n FROM answers WHERE chapter_id = ? AND date >= ?', ch.id, termStart()).n,
-    },
+    people, cards, answers, waiting,
+    savedThisTerm: { checkin: savedCheckin.n, advisor: savedAdvisor.n },
     eutaktosNumber: provider === 'twilio' ? process.env.TWILIO_PHONE_NUMBER : null,
     consentRequired, smsUrl: baseUrl() + '/sms',
     stripeLink: process.env.STRIPE_PAYMENT_LINK || null,
   });
 });
 
-app.post('/api/chapter', admin, (req, res) => {
+app.post('/api/chapter', admin, async (req, res) => {
   const name = String(req.body.name || '').trim().slice(0, 80);
   if (!name) return res.status(400).json({ error: 'Enter the chapter name.' });
-  run('UPDATE chapters SET name = ? WHERE id = ?', name, req.chapter.id);
+  await run('UPDATE chapters SET name = ? WHERE id = ?', name, req.chapter.id);
   res.json({ ok: true });
 });
 
-function removePerson(id) {
-  run('DELETE FROM checkins WHERE person_id = ?', id);
-  run('DELETE FROM pending WHERE asker_id = ?', id);
-  run('DELETE FROM people WHERE id = ?', id);
+async function removePerson(id) {
+  await run('DELETE FROM checkins WHERE person_id = ?', id);
+  await run('DELETE FROM pending WHERE asker_id = ?', id);
+  await run('DELETE FROM people WHERE id = ?', id);
 }
 
 app.post('/api/people', admin, wrap(async (req, res) => {
@@ -157,78 +163,79 @@ app.post('/api/people', admin, wrap(async (req, res) => {
   const phone = normalizePhone(req.body.phone);
   if (!name || !role) return res.status(400).json({ error: 'Enter a name and a role.' });
   if (!phone) return res.status(400).json({ error: "That phone number doesn't look right. Use 10 digits, like 203 555 0101." });
-  const taken = get('SELECT p.id, p.chapter_id, c.storage FROM people p JOIN chapters c ON c.id = p.chapter_id WHERE p.phone = ?', phone);
+  const taken = await get('SELECT p.id, p.chapter_id, c.storage FROM people p JOIN chapters c ON c.id = p.chapter_id WHERE p.phone = ?', phone);
   if (taken) {
     // A number left behind in someone's demo chapter can be claimed: by a visitor who
     // comes back to the demo, or by a chapter that tried the demo and then signed in with Google.
     const oldDemo = taken.storage === 'local' && taken.chapter_id !== ch.id;
     if (!oldDemo) return res.status(400).json({ error: taken.chapter_id === ch.id ? 'That phone number is already on your officer list.' : 'That phone number is already registered with another chapter.' });
-    removePerson(taken.id);
+    await removePerson(taken.id);
   }
   clearThread(phone);
-  if (isAdvisor && get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
+  if (isAdvisor && await get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
     return res.status(400).json({ error: 'This chapter already has a graduate advisor. Remove them first to change it.' });
   }
-  const { lastInsertRowid } = run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, name, phone, role, isAdvisor, !isAdvisor && req.body.is_outgoing ? 1 : 0);
+  const { lastInsertRowid } = await run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, name, phone, role, isAdvisor, !isAdvisor && req.body.is_outgoing ? 1 : 0);
   if (!isAdvisor) await ensureCard(ch, role);
-  await sendWelcome(get('SELECT * FROM people WHERE id = ?', lastInsertRowid));
-  res.json({ ok: true, phone, texted: canText(phone) });
+  await sendWelcome(await get('SELECT * FROM people WHERE id = ?', lastInsertRowid));
+  res.json({ ok: true, phone, texted: await canText(phone) });
 }));
 
 // Switch a person between incoming officer, outgoing officer and graduate advisor.
 app.post('/api/people/:id/status', admin, wrap(async (req, res) => {
   const ch = req.chapter;
-  const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), ch.id);
+  const p = await get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), ch.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
   const kind = ['incoming', 'outgoing', 'advisor'].includes(req.body.kind) ? req.body.kind : (req.body.is_outgoing ? 'outgoing' : 'incoming');
   if (kind === 'advisor') {
     if (p.is_advisor) return res.json({ ok: true });
-    if (get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
+    if (await get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id)) {
       return res.status(400).json({ error: 'This chapter already has a graduate advisor. Change or remove them first.' });
     }
     // An advisor has no check-in and asks no questions, so those are cleared.
-    run('DELETE FROM checkins WHERE person_id = ?', p.id);
-    run('DELETE FROM pending WHERE asker_id = ?', p.id);
-    run("UPDATE people SET is_advisor = 1, is_outgoing = 0, officer_role = role, role = 'Graduate advisor' WHERE id = ?", p.id);
+    await run('DELETE FROM checkins WHERE person_id = ?', p.id);
+    await run('DELETE FROM pending WHERE asker_id = ?', p.id);
+    await run("UPDATE people SET is_advisor = 1, is_outgoing = 0, officer_role = role, role = 'Graduate advisor' WHERE id = ?", p.id);
     return res.json({ ok: true });
   }
   if (p.is_advisor) {
     if (!p.officer_role) return res.status(400).json({ error: `${p.name} has no officer role on file. Remove them and add them again with their role.` });
-    run('UPDATE people SET is_advisor = 0, role = officer_role, officer_role = NULL WHERE id = ?', p.id);
+    await run('UPDATE people SET is_advisor = 0, role = officer_role, officer_role = NULL WHERE id = ?', p.id);
     await ensureCard(ch, p.officer_role);
   }
-  run('UPDATE people SET is_outgoing = ? WHERE id = ?', kind === 'outgoing' ? 1 : 0, p.id);
+  await run('UPDATE people SET is_outgoing = ? WHERE id = ?', kind === 'outgoing' ? 1 : 0, p.id);
   res.json({ ok: true });
 }));
 
-app.delete('/api/people/:id', admin, (req, res) => {
-  const p = get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), req.chapter.id);
+app.delete('/api/people/:id', admin, async (req, res) => {
+  const p = await get('SELECT * FROM people WHERE id = ? AND chapter_id = ?', Number(req.params.id), req.chapter.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
-  removePerson(p.id);
+  await removePerson(p.id);
   res.json({ ok: true });
 });
 
-app.post('/api/cards/:id/questions', admin, (req, res) => {
-  const card = get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
+app.post('/api/cards/:id/questions', admin, async (req, res) => {
+  const card = await get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
   if (!card) return res.status(404).json({ error: 'Not found.' });
   const q = req.body.questions;
   if (!Array.isArray(q) || q.length !== SECTION_TITLES.length) return res.status(400).json({ error: 'Send one question per section.' });
   const clean = q.map((s) => String(s || '').trim().slice(0, 300));
   if (!clean.some(Boolean)) return res.status(400).json({ error: 'Keep at least one question.' });
-  run('UPDATE cards SET questions = ? WHERE id = ?', JSON.stringify(clean), card.id);
+  await run('UPDATE cards SET questions = ? WHERE id = ?', JSON.stringify(clean), card.id);
   res.json({ ok: true });
 });
 
 app.delete('/api/cards/:id', admin, wrap(async (req, res) => {
-  const card = get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
+  const card = await get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
   if (!card) return res.status(404).json({ error: 'Not found.' });
   await deleteCard(req.chapter, card);
   res.json({ ok: true });
 }));
 
 app.post('/api/checkin/start', admin, wrap(async (req, res) => {
-  const outgoing = all('SELECT name, phone FROM people WHERE chapter_id = ? AND is_outgoing = 1 AND is_advisor = 0', req.chapter.id);
-  const skipped = outgoing.filter((p) => !canText(p.phone)).map((p) => p.name);
+  const outgoing = await all('SELECT name, phone FROM people WHERE chapter_id = ? AND is_outgoing = 1 AND is_advisor = 0', req.chapter.id);
+  const textable = await Promise.all(outgoing.map((p) => canText(p.phone)));
+  const skipped = outgoing.filter((p, i) => !textable[i]).map((p) => p.name);
   const started = await startCheckin(req.chapter);
   if (!started && skipped.length) return res.status(400).json({ error: `Nothing was sent. ${skipped.join(', ')} ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts yet. Send ${skipped.length === 1 ? 'them' : 'each of them'} the link under Settings, Texting.` });
   if (!started) return res.status(400).json({ error: 'No one is marked as outgoing yet. On the Officers page, set an officer\'s status to Outgoing.' });
@@ -259,10 +266,10 @@ function tooMany(ip) {
   return ++entry.n > 10;
 }
 
-app.post('/api/sms/optin', (req, res) => {
+app.post('/api/sms/optin', async (req, res) => {
   if (tooMany(req.ip)) return res.status(429).json({ error: 'Too many tries. Please try again in an hour.' });
   const b = req.body || {};
-  const result = submitOptIn({ name: b.name, chapter: b.chapter, phone: b.phone, agree: b.agree === true, text: b.text });
+  const result = await submitOptIn({ name: b.name, chapter: b.chapter, phone: b.phone, agree: b.agree === true, text: b.text });
   res.status(result.ok ? 200 : 400).json(result);
 });
 
@@ -272,19 +279,19 @@ app.post('/api/sms/optin', (req, res) => {
 // admin app and needs no admin sign-in: a person opens it with their phone number.
 // Anyone who knows a number can read its demo conversation, which is why this
 // only exists while real SMS is off.
-const texter = (req) => {
+const texter = async (req) => {
   const phone = provider === 'inapp' && normalizePhone(req.query.phone || req.body?.phone);
-  return (phone && get('SELECT name, role, phone FROM people WHERE phone = ?', phone)) || null;
+  return (phone && await get('SELECT name, role, phone FROM people WHERE phone = ?', phone)) || null;
 };
 
-app.get('/api/text/thread', (req, res) => {
-  const person = texter(req);
+app.get('/api/text/thread', async (req, res) => {
+  const person = await texter(req);
   if (!person) return res.status(404).json({ error: provider === 'inapp' ? "That number isn't on a chapter's officer list yet. Ask your chapter president to add you." : 'Real texting is on, so this page is off.' });
   res.json({ person: { name: person.name, role: person.role }, messages: thread(person.phone) });
 });
 
 app.post('/api/text/send', wrap(async (req, res) => {
-  const person = texter(req);
+  const person = await texter(req);
   if (!person) return res.status(404).json({ error: 'Not found.' });
   await handleIncoming(person.phone, String(req.body.text || '').slice(0, 1600));
   res.json({ messages: thread(person.phone) });
@@ -312,10 +319,10 @@ const page = (title, body) => `<!doctype html><html lang="en"><head><meta charse
 ${body}
 <footer class="doc-foot">Eutaktos only saves what officers write. Every answer keeps its date.</footer></body></html>`;
 
-app.get('/card/:id', (req, res) => {
-  const card = get('SELECT * FROM cards WHERE id = ?', req.params.id);
+app.get('/card/:id', async (req, res) => {
+  const card = await get('SELECT * FROM cards WHERE id = ?', req.params.id);
   if (!card) return res.status(404).send(page('Not found', '<main class="doc"><h1>Card not found</h1></main>'));
-  const sections = all('SELECT * FROM sections WHERE card_id = ?', card.id);
+  const sections = await all('SELECT * FROM sections WHERE card_id = ?', card.id);
   const rows = SECTION_TITLES.map((title, idx) => {
     const s = sections.find((x) => x.idx === idx);
     return `<div class="doc-row"><h2>${escapeHtml(title)}</h2><div>${s
@@ -325,10 +332,10 @@ app.get('/card/:id', (req, res) => {
   res.send(page(cardTitle(card), `<main class="doc"><h1>${escapeHtml(cardTitle(card))}</h1><p class="doc-by">${escapeHtml(cardByline(card))}</p>${rows}</main>`));
 });
 
-app.get('/answers/:token', (req, res) => {
-  const ch = get('SELECT * FROM chapters WHERE token = ?', req.params.token);
+app.get('/answers/:token', async (req, res) => {
+  const ch = await get('SELECT * FROM chapters WHERE token = ?', req.params.token);
   if (!ch) return res.status(404).send(page('Not found', '<main class="doc"><h1>Not found</h1></main>'));
-  const rows = all('SELECT * FROM answers WHERE chapter_id = ? ORDER BY id', ch.id)
+  const rows = (await all('SELECT * FROM answers WHERE chapter_id = ? ORDER BY id', ch.id))
     .map((a) => `<tr>${[fmtDate(a.date), a.asked_by_role, a.question, a.answer, a.answered_by, a.role, a.category, a.source].map((c) => `<td>${escapeHtml(c)}</td>`).join('')}</tr>`).join('');
   res.send(page('Chapter answers', `<main class="doc wide"><h1>Chapter answers</h1><p class="doc-by">${escapeHtml(ch.name)}</p>
 <div class="table-scroll"><table class="sheet"><thead><tr>${SHEET_HEADER.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows || `<tr><td colspan="8" class="doc-empty">No saved answers yet</td></tr>`}</tbody></table></div></main>`));
