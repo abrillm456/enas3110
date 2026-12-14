@@ -107,6 +107,7 @@ test('adding an officer who has not opted in sends no welcome', async () => {
   await optIn(phone);
   await sendWelcome(await get('SELECT * FROM people WHERE phone = ?', phone));
   assert.match(to(phone)[0].body, /^Hi New, this is your chapter's Eutaktos\./);
+  assert.ok(to(phone)[0].body.endsWith(' Reply STOP to opt out or HELP for help.'));
   assert.ok(ch);
 });
 

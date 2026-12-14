@@ -59,8 +59,8 @@ async function route(from, text) {
 export async function sendWelcome(person) {
   const ch = await chapterOf(person);
   const text = person.is_advisor
-    ? `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact. When an officer asks a question with no saved answer, I'll text it to you. Just reply to answer. Reply PRIVATE if it shouldn't be saved.`
-    : `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact and text it any question about your role.`;
+    ? `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact. When an officer asks a question with no saved answer, I'll text it to you. Just reply to answer. Reply PRIVATE if it shouldn't be saved. Reply STOP to opt out or HELP for help.`
+    : `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact and text it any question about your role. Reply STOP to opt out or HELP for help.`;
   await sendMessage(person.phone, text);
   if (!person.is_advisor && !person.is_outgoing) {
     const card = await ensureCard(ch, person.role);
