@@ -163,7 +163,7 @@ Write like a helpful chapter officer, not a startup.
 
 | Moment | Message |
 |---|---|
-| Welcome | "Hi {first name}, this is your chapter's Eutaktos. Save this contact and text it any question about your role." |
+| Welcome | "Hi {first name}, this is your chapter's Eutaktos. Save this contact and text it any question about your role. Reply STOP to opt out or HELP for help." |
 | Check-in start | "Your term as {role} ends soon. Five quick questions so the next {role} doesn't start from zero. Reply here, one answer per text." |
 | Check-in question | "What do you do every month as {role}?" (then the next question after each reply) |
 | Check-in done | "Thanks, {first name}. Your answers are saved in the {role} role card: {link}. Reply OK, or edit anything in the doc." |

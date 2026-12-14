@@ -110,4 +110,5 @@ test('a title is not used as a first name', async () => {
   const { sendWelcome } = await import('../src/conversation.js');
   await sendWelcome({ chapter_id: ch.id, name: 'Dr. Simone Ellis', phone: '+12035559001', role: 'Graduate advisor', is_advisor: 1 });
   assert.match(last('+12035559001'), /^Hi Dr\. Ellis, this is your chapter's Eutaktos\./);
+  assert.ok(last('+12035559001').endsWith(' Reply PRIVATE if it shouldn\'t be saved. Reply STOP to opt out or HELP for help.'));
 });
