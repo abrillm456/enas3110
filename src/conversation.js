@@ -1,7 +1,7 @@
 // The single incoming-message handler, plus the texts the app starts itself
 // (welcome, check-in). Works the same for the in-app phone and real SMS.
 import { get, all, run, cardQuestions } from './db.js';
-import { sendMessage, recordIncoming } from './messaging.js';
+import { sendMessage, recordIncoming, canText, revokeConsent } from './messaging.js';
 import { ensureCard, syncCard, saveAnswer, cardUrl, pullCard, pullFromDrive } from './drive.js';
 import { search, categorize } from './search.js';
 import { today, fmtMonthYear, normalizePhone } from './util.js';
@@ -23,6 +23,11 @@ const JUST_ACK = /^(ok|okay|k|thanks|thank you|thx|got it|great)[\s.!]*$/i;
 // login is kept, never the password itself.
 const LOOKS_LIKE_PASSWORD = /\b(password|passcode|passwd|pw|pin)\b\s*(is|=|:)\s*\S+/i;
 
+// Carrier keywords. Twilio sends the STOP and HELP replies itself; the app must not
+// treat these words as questions for the advisor.
+const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
+const CARRIER_WORDS = new Set(['HELP', 'START', 'UNSTOP']);
+
 // One text at a time, so two quick replies can't race each other.
 let queue = Promise.resolve();
 export function handleIncoming(from, text) {
@@ -35,6 +40,9 @@ async function route(from, text) {
   const body = String(text || '').trim();
   if (!phone || !body) return;
   recordIncoming(phone, body);
+  const keyword = body.toUpperCase().replace(/[^A-Z]/g, '');
+  if (STOP_WORDS.has(keyword)) return revokeConsent(phone);
+  if (CARRIER_WORDS.has(keyword)) return;
   const person = get('SELECT * FROM people WHERE phone = ?', phone);
   if (!person) {
     return sendMessage(phone, "This number isn't registered with a chapter on Eutaktos. Ask your chapter president to add you.");
@@ -71,6 +79,8 @@ export async function startCheckin(ch) {
   const officers = all('SELECT * FROM people WHERE chapter_id = ? AND is_outgoing = 1 AND is_advisor = 0', ch.id);
   let started = 0;
   for (const p of officers) {
+    // No consent, no text, and no check-in marked as started for someone who never got it.
+    if (!canText(p.phone)) continue;
     const card = await ensureCard(ch, p.role);
     const questions = cardQuestions(card);
     const first = nextQuestion(questions, -1);
@@ -140,6 +150,9 @@ async function question(person, body) {
   const advisor = get('SELECT * FROM people WHERE chapter_id = ? AND is_advisor = 1', ch.id);
   if (!advisor) {
     return sendMessage(person.phone, 'No saved answer yet, and your chapter has no graduate advisor on file. Ask your chapter president to add one.');
+  }
+  if (!canText(advisor.phone)) {
+    return sendMessage(person.phone, "No saved answer yet, and your graduate advisor hasn't agreed to receive texts from Eutaktos. Ask your chapter president.");
   }
   const { lastInsertRowid: id } = run('INSERT INTO pending (chapter_id, asker_id, question, sent_at) VALUES (?, ?, ?, ?)', ch.id, person.id, body, new Date().toISOString());
   await sendMessage(person.phone, "No saved answer yet. I've sent this to your graduate advisor; the reply will come here.");

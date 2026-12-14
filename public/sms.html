@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Text messages · Eutaktos</title>
+  <meta name="description" content="How Eutaktos texts chapter officers, sample messages, and how to opt in.">
+  <link rel="icon" href="/brand/Eutaktos%20icon%20-%20pink.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=GFS+Didot&family=Lora:wght@400..700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="doc-page">
+<header class="doc-top">
+  <a class="wordmark" href="/"><span class="mark" aria-hidden="true">Ε</span>Eutaktos</a>
+</header>
+<main class="doc prose">
+  <h1>Text messages from Eutaktos</h1>
+  <p class="doc-by">Operated by Miguel Cuevas · <a href="mailto:miguelcuevas006@gmail.com">miguelcuevas006@gmail.com</a></p>
+
+  <section>
+    <h2>What Eutaktos is</h2>
+    <p>Eutaktos is a handoff app for chapter officers. Outgoing officers answer five questions by text, and their answers become role cards in the chapter's Google Drive. Next year's officers text a question and get the saved answer back. A question with no saved answer goes to the chapter's graduate advisor, and the reply is saved for the next person.</p>
+    <p>Only people your chapter's administrator has added to the officer list can use it. The administrator is the only person who signs in. Everyone else only texts.</p>
+  </section>
+
+  <section>
+    <h2>What the texts look like</h2>
+    <p>Two examples, in the wording Eutaktos uses:</p>
+    <figure class="sample">
+      <figcaption class="meta">Welcome text</figcaption>
+      <p>Hi Maria, this is your chapter's Eutaktos. Save this contact and text it any question about your role.</p>
+    </figure>
+    <figure class="sample">
+      <figcaption class="meta">End-of-term check-in</figcaption>
+      <p>Your term as treasurer ends soon. Five quick questions so the next treasurer doesn't start from zero. Reply here, one answer per text.</p>
+    </figure>
+    <p>Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help.</p>
+  </section>
+
+  <section>
+    <h2>Get texts from Eutaktos</h2>
+    <p>Texts are sent only to a number that has agreed below. Your chapter's administrator also has to add your number to the officer list before texts start.</p>
+    <form id="optin-form" class="optin" novalidate>
+      <label>Name<input name="name" required maxlength="80" autocomplete="name"></label>
+      <label>Chapter<input name="chapter" required maxlength="80" autocomplete="organization"></label>
+      <label>Mobile number<input name="phone" type="tel" required inputmode="tel" autocomplete="tel" placeholder="203 555 0101"></label>
+      <label class="consent" for="agree">
+        <input id="agree" name="agree" type="checkbox">
+        <span id="consent-text">I agree to receive text messages from Eutaktos about my chapter's officer handoff, including reminders, questions and replies. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Consent is optional and is not a condition of any purchase or membership.</span>
+      </label>
+      <div class="actions"><button class="btn primary">Save my choice</button></div>
+      <p id="optin-note" role="status"></p>
+    </form>
+    <p class="meta">Nothing is saved unless the box is checked. Read the <a href="/privacy">privacy policy</a> and the <a href="/terms">terms</a>.</p>
+  </section>
+</main>
+<script src="/sms.js"></script>
+<footer class="doc-foot">
+  <p>Eutaktos only saves what officers write. It never reads your group chats.</p>
+  <nav class="foot-links" aria-label="Legal"><a href="/sms">Text messages</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms</a></nav>
+</footer>
+</body></html>

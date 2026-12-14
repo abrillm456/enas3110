@@ -88,6 +88,18 @@ CREATE TABLE IF NOT EXISTS pending (
   sent_at TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open'
 );
+
+-- Opt-ins from the public /sms page. One row per mobile number. Rows are only
+-- written when the person ticks the box, and STOP marks the row instead of
+-- deleting it, so the choice stays on record.
+CREATE TABLE IF NOT EXISTS sms_consent (
+  phone TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  chapter TEXT NOT NULL,
+  consent_text TEXT NOT NULL,       -- the exact wording shown next to the checkbox
+  consented_at TEXT NOT NULL,       -- ISO timestamp
+  revoked_at TEXT                   -- set when the person texts STOP
+);
 `);
 
 // Added after the first release: the officer role someone held before being made the advisor.

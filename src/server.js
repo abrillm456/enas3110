@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { get, all, run, newToken, sessionSecret, SECTION_TITLES, DEFAULT_QUESTIONS, cardQuestions } from './db.js';
-import { provider, thread, clearThread, validTwilioSignature } from './messaging.js';
+import { provider, thread, clearThread, validTwilioSignature, canText, consentRequired, submitOptIn } from './messaging.js';
 import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
 import { ensureChapterFiles, ensureCard, deleteCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
 import { googleEnabled, authUrl, exchangeCode } from './google.js';
@@ -98,7 +98,11 @@ app.get('/api/state', (req, res) => {
   const config = { googleEnabled, demoLogin, provider, sectionTitles: SECTION_TITLES, defaultQuestions: DEFAULT_QUESTIONS };
   if (!ch) return res.json({ signedIn: false, ...config });
 
-  const people = all('SELECT id, name, phone, role, is_advisor, is_outgoing FROM people WHERE chapter_id = ? ORDER BY is_advisor, role, is_outgoing DESC, name', ch.id);
+  // Consent is matched by phone number. Only people on this chapter's own list are shown.
+  const people = all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, c.consented_at AS consent_at,
+      CASE WHEN c.phone IS NULL THEN 'none' WHEN c.revoked_at IS NOT NULL THEN 'stopped' ELSE 'yes' END AS consent
+    FROM people p LEFT JOIN sms_consent c ON c.phone = p.phone
+    WHERE p.chapter_id = ? ORDER BY p.is_advisor, p.role, p.is_outgoing DESC, p.name`, ch.id);
   const checkins = all('SELECT c.* FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.chapter_id = ?', ch.id);
   const cards = all('SELECT * FROM cards WHERE chapter_id = ? ORDER BY role', ch.id).map((card) => {
     const questions = cardQuestions(card);
@@ -127,6 +131,7 @@ app.get('/api/state', (req, res) => {
       advisor: get('SELECT COUNT(*) AS n FROM answers WHERE chapter_id = ? AND date >= ?', ch.id, termStart()).n,
     },
     eutaktosNumber: provider === 'twilio' ? process.env.TWILIO_PHONE_NUMBER : null,
+    consentRequired, smsUrl: baseUrl() + '/sms',
     stripeLink: process.env.STRIPE_PAYMENT_LINK || null,
   });
 });
@@ -167,7 +172,7 @@ app.post('/api/people', admin, wrap(async (req, res) => {
   const { lastInsertRowid } = run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, name, phone, role, isAdvisor, !isAdvisor && req.body.is_outgoing ? 1 : 0);
   if (!isAdvisor) await ensureCard(ch, role);
   await sendWelcome(get('SELECT * FROM people WHERE id = ?', lastInsertRowid));
-  res.json({ ok: true, phone });
+  res.json({ ok: true, phone, texted: canText(phone) });
 }));
 
 // Switch a person between incoming officer, outgoing officer and graduate advisor.
@@ -222,9 +227,12 @@ app.delete('/api/cards/:id', admin, wrap(async (req, res) => {
 }));
 
 app.post('/api/checkin/start', admin, wrap(async (req, res) => {
+  const outgoing = all('SELECT name, phone FROM people WHERE chapter_id = ? AND is_outgoing = 1 AND is_advisor = 0', req.chapter.id);
+  const skipped = outgoing.filter((p) => !canText(p.phone)).map((p) => p.name);
   const started = await startCheckin(req.chapter);
+  if (!started && skipped.length) return res.status(400).json({ error: `Nothing was sent. ${skipped.join(', ')} ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts yet. Send ${skipped.length === 1 ? 'them' : 'each of them'} the link under Settings, Texting.` });
   if (!started) return res.status(400).json({ error: 'No one is marked as outgoing yet. On the Officers page, set an officer\'s status to Outgoing.' });
-  res.json({ ok: true, started });
+  res.json({ ok: true, started, skipped });
 }));
 
 app.post('/api/demo/seed', admin, wrap(async (req, res) => {
@@ -233,6 +241,30 @@ app.post('/api/demo/seed', admin, wrap(async (req, res) => {
   await seedDemo(req.chapter);
   res.json({ ok: true });
 }));
+
+// ---------- Public texting pages (no sign-in: carrier reviewers and officers open them) ----------
+
+const publicPage = (file) => (req, res) => res.sendFile(fileURLToPath(new URL(`../public/${file}`, import.meta.url)));
+app.get('/sms', publicPage('sms.html'));
+app.get('/privacy', publicPage('privacy.html'));
+app.get('/terms', publicPage('terms.html'));
+
+// Anyone can post to the opt-in form, so each address gets a few tries per hour.
+const optInTries = new Map();
+function tooMany(ip) {
+  const now = Date.now();
+  for (const [k, v] of optInTries) if (v.reset < now) optInTries.delete(k);
+  const entry = optInTries.get(ip) || { n: 0, reset: now + 60 * 60 * 1000 };
+  optInTries.set(ip, entry);
+  return ++entry.n > 10;
+}
+
+app.post('/api/sms/optin', (req, res) => {
+  if (tooMany(req.ip)) return res.status(429).json({ error: 'Too many tries. Please try again in an hour.' });
+  const b = req.body || {};
+  const result = submitOptIn({ name: b.name, chapter: b.chapter, phone: b.phone, agree: b.agree === true, text: b.text });
+  res.status(result.ok ? 200 : 400).json(result);
+});
 
 // ---------- In-app phone (Plan B). Only exists when real SMS is off. ----------
 
