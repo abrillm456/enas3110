@@ -126,6 +126,15 @@ function renderOverview() {
     <div><dt>Answers saved this term</dt><dd>${saved.checkin + saved.advisor}<span class="meta">${saved.checkin} from check-ins, ${saved.advisor} from the advisor</span></dd></div>`);
 }
 
+// Texting consent, matched by phone number. Shown only when real SMS is on.
+function consentPill(p) {
+  if (!state.consentRequired) return '';
+  const pill = p.consent === 'yes' ? `<span class="pill ok">Opted in · ${shortDate(p.consent_at.slice(0, 10))}</span>`
+    : p.consent === 'stopped' ? '<span class="pill none">Opted out · no texts sent</span>'
+    : '<span class="pill none">Not opted in · no texts sent</span>';
+  return `<div class="td-pill">${pill}</div>`;
+}
+
 function checkinLabel(c) {
   if (!c.outgoing) return 'No outgoing officer';
   if (!c.checkin) return `${esc(c.outgoing)} · check-in not sent`;
@@ -165,7 +174,7 @@ function renderPeople() {
         <option value="incoming"${!p.is_advisor && !p.is_outgoing ? ' selected' : ''}>Incoming officer</option>
         <option value="outgoing"${p.is_outgoing ? ' selected' : ''}>Outgoing officer</option>
         <option value="advisor"${p.is_advisor ? ' selected' : ''}>Graduate advisor</option></select></td>
-      <td class="nowrap">${esc(phone(p.phone))}</td>
+      <td class="nowrap">${esc(phone(p.phone))}${consentPill(p)}</td>
       <td><div class="cell-actions">
         ${demoPhone() ? `<a href="/text?phone=${encodeURIComponent(p.phone)}" data-texts="${p.id}" aria-label="Open texts for ${esc(p.name)} in a new window" class="nowrap">Open texts</a>` : ''}
         <button class="link" data-remove="${p.id}" aria-label="Remove ${esc(p.name)}">Remove officer</button>
@@ -182,15 +191,42 @@ function renderSettings() {
     ? `<p>Not connected. This is the demo chapter, so role cards are pages in this app.</p>${state.googleEnabled ? '<p><a href="/auth/google">Sign in with the chapter\'s Google account</a></p>' : ''}`
     : `<p>Connected as <strong>${esc(ch.email)}</strong>. Eutaktos can only open the files it creates in your Drive.</p>${ch.folderUrl ? `<p><a href="${esc(ch.folderUrl)}" target="_blank" rel="noopener">View in Drive</a></p>` : ''}`);
 
-  setHtml($('texting'), state.eutaktosNumber
-    ? `<p>Your chapter's Eutaktos number is <strong>${esc(phone(state.eutaktosNumber))}</strong>. Officers text it any question about their role.</p>`
-    : '<p>Texting happens in the demo phone on this page. Real texting turns on when the carrier approves our number.</p>');
+  renderTexting();
 
   let pay;
   if (ch.paid) pay = '<p><span class="pill ok">Paid</span></p><p>Your chapter is a founding chapter for the spring 2027 term.</p>';
   else if (state.stripeLink) pay = `<p>$50 for the spring 2027 term. This is the founding-chapter price.</p><div class="actions"><a class="btn primary" href="${esc(state.stripeLink)}" target="_blank" rel="noopener">Pay $50</a></div>`;
   else pay = '<p>$50 for the spring 2027 term. This is the founding-chapter price.</p><p class="meta">Card payment is not connected on this computer yet.</p>';
   setHtml($('pay'), pay);
+}
+
+// The Texting card: the public opt-in link, the policy pages, and who has opted in.
+function renderTexting() {
+  const el = $('texting');
+  // Keep the link box as it is while someone is copying from it.
+  if (el.contains(document.activeElement) && document.activeElement.id === 'sms-link') return;
+  const people = state.people;
+  const yes = people.filter((p) => p.consent === 'yes');
+  const intro = state.eutaktosNumber
+    ? `<p>Your chapter's Eutaktos number is <strong>${esc(phone(state.eutaktosNumber))}</strong>. Eutaktos texts a person only after they opt in on the page below. It sends nothing to anyone else.</p>`
+    : '<p>Texting happens in the demo phone on this page. Real texting turns on when the carrier approves our number. Once it is on, Eutaktos texts a person only after they opt in on the page below.</p>';
+  const rows = people.map((p) => `
+    <tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.role)}</td><td class="nowrap">${esc(phone(p.phone))}</td>
+    <td>${p.consent === 'yes' ? `<span class="pill ok">Opted in · ${shortDate(p.consent_at.slice(0, 10))}</span>`
+      : p.consent === 'stopped' ? '<span class="pill none">Opted out</span>' : '<span class="pill none">Not opted in</span>'}</td></tr>`).join('');
+  setHtml(el, `${intro}
+    <div class="copy-row">
+      <label>Opt-in page<input id="sms-link" readonly value="${esc(state.smsUrl)}"></label>
+      <button type="button" class="btn" data-copy-sms>Copy link</button>
+      <span id="copy-note" class="meta" role="status"></span>
+    </div>
+    <p>Send this link to your officers and your graduate advisor. Anyone can open it without signing in.</p>
+    <p><a href="/privacy" target="_blank" rel="noopener">Privacy policy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p>
+    <h3>Who has opted in</h3>
+    ${people.length
+      ? `<p>${yes.length} of ${people.length} on your list ${yes.length === 1 ? 'has' : 'have'} opted in. Numbers are matched to the opt-in page by phone.</p>
+         <div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th>Texting</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<p class="empty">No one is on your list yet. Add your officers on the <a href="#officers">Officers</a> page.</p>'}`);
 }
 
 // ---------- In-app phone ----------
@@ -305,13 +341,17 @@ personForm.onchange = kindChanged;
 personForm.onsubmit = async (e) => {
   e.preventDefault();
   $('person-error').textContent = '';
+  $('person-note').textContent = '';
   try {
+    const who = personForm.name.value.trim();
     const added = await api('POST', '/api/people', {
       name: personForm.name.value, role: personForm.role.value, phone: personForm.phone.value,
       is_outgoing: personForm.kind.value === 'outgoing', is_advisor: personForm.kind.value === 'advisor',
     });
     personForm.reset();
     kindChanged();
+    $('person-error').textContent = '';
+    $('person-note').textContent = added.texted ? '' : `${who} is on your list, but no welcome text was sent. They have not opted in. Send them the link under Settings, Texting.`;
     personForm.name.focus();
     await refresh();
     // Show the new person's phone, so their welcome text is on screen straight away.
@@ -329,6 +369,12 @@ $('people').onchange = async (e) => {
 };
 
 document.addEventListener('click', async (e) => {
+  if (e.target.closest('[data-copy-sms]')) {
+    const note = $('copy-note');
+    try { await navigator.clipboard.writeText(state.smsUrl); note.textContent = 'Link copied.'; }
+    catch { $('sms-link').select(); note.textContent = 'Press Ctrl+C or Cmd+C to copy.'; }
+    return;
+  }
   const texts = e.target.closest('[data-texts]');
   if (texts) {
     const person = state.people.find((p) => String(p.id) === texts.dataset.texts);
@@ -344,8 +390,9 @@ $('start-checkin').onclick = async () => {
   const note = $('checkin-note');
   note.className = 'meta';
   try {
-    const { started } = await api('POST', '/api/checkin/start');
-    note.textContent = `Sent to ${plural(started, 'outgoing officer')}.`;
+    const { started, skipped } = await api('POST', '/api/checkin/start');
+    note.textContent = `Sent to ${plural(started, 'outgoing officer')}.`
+      + (skipped.length ? ` Not sent to ${skipped.join(', ')}, who ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts.` : '');
     await refresh();
     const first = state.people.find((p) => p.is_outgoing);
     if (first && demoPhone()) { $('phone-who').value = first.phone; pollThread(); }

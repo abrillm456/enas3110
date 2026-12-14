@@ -24,7 +24,7 @@ Open http://localhost:3000 and click **Open the demo chapter**. With no `.env` f
 
 Every screen and text message follows [design_system.md](design_system.md). The logo files are in `public/brand/`.
 
-`npm test` runs the three demo steps, the text message wordings and the 20-question search check.
+`npm test` runs the three demo steps, the text message wordings, the 20-question search check and the texting consent checks.
 
 ## The Friday demo
 
@@ -48,17 +48,48 @@ Copy `.env.example` to `.env` and fill in what you have. Each part switches on b
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in. Role cards become Google Docs and answers go to a Google Sheet, in an `Eutaktos` folder in the chapter's Drive. Scope is `drive.file` only. Add `<APP_BASE_URL>/auth/google/callback` as an authorised redirect URI. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | Real SMS replaces the phone panel. Point the number's incoming-message webhook at `<APP_BASE_URL>/webhooks/twilio`. |
 | `STRIPE_PAYMENT_LINK` | Shows the "Pay $50" button in Settings. |
+| `SESSION_SECRET` | Optional. Keeps admin sign-ins valid across restarts. If blank, the app makes one and keeps it in the database. |
+| `DATABASE_PATH` | Where the SQLite file lives (default `data/eutaktos.db`). Point it at storage that survives restarts. |
+
+## Texting and consent
+
+With real SMS on (the three `TWILIO_*` variables), Eutaktos sends nothing to a number that has not opted in. People opt in on the public page `<APP_BASE_URL>/sms` by ticking an unchecked box next to the consent wording. Eutaktos stores the number, the time and the exact wording only when the box is ticked. Replying STOP marks the number as opted out; signing up again turns it back on.
+
+- The administrator copies the `/sms` link from **Settings, Texting** and sends it to each officer and the advisor. The same card shows who has opted in, matched by phone number, and the Officers page shows the status next to each number.
+- Add an officer after they opt in, or the welcome text is held back (the page says so). Check-ins skip anyone who has not opted in and say who was skipped.
+- `/sms`, `/privacy` and `/terms` need no sign-in. They are linked in the footer of the signed-out page.
+- Twilio answers STOP and HELP itself. Set the HELP reply in the Twilio console (see Twilio below). The app sends no reply of its own to those words.
+- The consent wording lives in `src/messaging.js` (`CONSENT_TEXT`) and must match `public/sms.html` word for word. `npm test` checks that.
+- With the in-app phone (no Twilio variables), no real texts are sent, so consent is not checked.
+
+## Google sign-in on a hosted site
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick a project.
+2. **APIs & Services, Library**: enable **Google Drive API**, **Google Docs API** and **Google Sheets API**.
+3. **OAuth consent screen** (shown as **Google Auth Platform**): app name `Eutaktos`, a support email, home page `<APP_BASE_URL>`, privacy policy `<APP_BASE_URL>/privacy`, terms `<APP_BASE_URL>/terms`. User type **External**.
+4. **Data Access** (scopes): `openid`, `email` and `https://www.googleapis.com/auth/drive.file`. The app asks for nothing else.
+5. **Audience**: while the app is in **Testing**, only listed **Test users** can sign in, and the connection to their Drive expires after 7 days. Add the Google account of each administrator as a test user. To avoid the 7-day expiry, choose **Publish app**. These scopes should not need Google's verification review, but check what the console says.
+6. **Credentials, Create credentials, OAuth client ID**: type **Web application**. Under **Authorized redirect URIs** add exactly `<APP_BASE_URL>/auth/google/callback`. For local use also add `http://localhost:3000/auth/google/callback`.
+7. Copy the **Client ID** and **Client secret** into `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+## Twilio
+
+1. Buy a **toll-free** number. Put it in `TWILIO_PHONE_NUMBER` (`+1XXXXXXXXXX`), with `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN` from the Twilio console.
+2. **Phone Numbers, Manage, Active numbers**, your number, **Messaging configuration**: *A message comes in* = **Webhook**, `<APP_BASE_URL>/webhooks/twilio`, **HTTP POST**. The webhook checks Twilio's signature against `APP_BASE_URL`, so the URL must match exactly.
+3. Submit the **toll-free verification**. Until it is approved, carriers block texts from the number. Use `<APP_BASE_URL>/sms` as the opt-in page, `/privacy` and `/terms` as the policy links, and the two sample texts on `/sms`.
+4. Set the HELP reply in Twilio (opt-out management) to include the support email `miguelcuevas006@gmail.com`.
+5. A Twilio trial account can only text numbers you have verified in the console.
 
 ## Where things are
 
 | File | What it does |
 |---|---|
-| `src/messaging.js` | The one swappable texting module: `sendMessage(to, text)`, in-app phone or Twilio |
+| `src/messaging.js` | The one swappable texting module: `sendMessage(to, text)`, in-app phone or Twilio. Also texting consent: no consent, no text |
 | `src/conversation.js` | The incoming-message handler: check-in, questions, advisor replies, PRIVATE |
 | `src/search.js` | Keyword search and threshold (no AI model) |
 | `src/drive.js`, `src/google.js` | Role cards and the answers sheet, in the app or in Google Drive. With Google sign-in, the app reads the Docs and the sheet again before every answer, so edits made in Drive count. |
 | `src/server.js` | Web server, admin API, sign-in |
-| `public/` | The admin web app (`index.html`) and the texting page that stands in for a phone (`text.html`) |
+| `public/` | The admin web app (`index.html`), the texting page that stands in for a phone (`text.html`), and the public pages `sms.html`, `privacy.html` and `terms.html` |
 | `public/style.css` | The design system's colors, type and components |
 | `design_system.md` | How Eutaktos looks and sounds |
 

@@ -201,6 +201,25 @@ dialog form, #q-fields { display: grid; gap: 16px; }
 .sheet th, .sheet td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
 .sheet th { background: var(--blush); font-weight: 600; white-space: nowrap; }
 
+/* Public texting pages: /sms, /privacy, /terms */
+a.wordmark:hover { text-decoration: none; }
+.prose { display: grid; gap: 32px; }
+.prose > .doc-by { margin: 0; }
+.prose section { display: grid; gap: 16px; }
+.prose ul { margin: 0; padding-left: 24px; display: grid; gap: 12px; }
+.prose p, .prose li { max-width: 68ch; }
+.sample { margin: 0; padding: 12px; border-radius: 12px; background: var(--bubble-them); max-width: 440px; display: grid; gap: 4px; }
+.sample p { font-size: 15px; line-height: 1.4; }
+.optin { display: grid; gap: 16px; max-width: 520px; }
+.consent { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; font-weight: 400; font-size: 14px; }
+.consent input { flex: none; width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(--ink); }
+.foot-links { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 8px; }
+.foot-links a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; display: inline-flex; align-items: center; min-height: 44px; }
+.card h3 { font: 600 16px/1.5 var(--body); margin: 0; }
+.td-pill { margin-top: 4px; }
+.copy-row { display: flex; align-items: end; gap: 16px; flex-wrap: wrap; }
+.copy-row label { flex: 1; min-width: 240px; max-width: 420px; }
+
 @media (max-width: 1180px) {
   .app { grid-template-columns: 232px minmax(0, 1fr); }
   .phone-wrap { grid-column: 2; position: static; width: auto; max-width: 408px; padding: 0 32px 48px; }
@@ -219,6 +238,7 @@ dialog form, #q-fields { display: grid; gap: 16px; }
   .splash-mark { font-size: 40px; gap: 12px; }
   .signin-body h1 { font-size: 32px; }
   .doc { padding: 24px 16px; }
+  .prose { gap: 24px; }
   .doc-row { grid-template-columns: 1fr; gap: 4px; }
   .doc-top, .doc-foot { padding: 16px; }
 }
