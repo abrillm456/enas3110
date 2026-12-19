@@ -166,6 +166,11 @@ await ready(async () => {
   if (!(await driver.all('PRAGMA table_info(people)')).some((c) => c.name === 'officer_role')) await driver.run('ALTER TABLE people ADD COLUMN officer_role TEXT');
 });
 
+// Added with the Telegram channel: the person's Telegram chat, set when they connect to the bot.
+await ready(async () => {
+  if (!(await driver.all('PRAGMA table_info(people)')).some((c) => c.name === 'telegram_id')) await driver.run('ALTER TABLE people ADD COLUMN telegram_id TEXT');
+});
+
 export const SECTION_TITLES = [
   'Every month',
   'Deadlines',

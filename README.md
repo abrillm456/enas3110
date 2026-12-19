@@ -123,3 +123,24 @@ The same app, wrapped in Electron, opens already connected to the chapter's Goog
 The build copies this computer's Google connection into the app (`desktop-bundle/`, never committed). Anyone who has the app can read and change the files Eutaktos created in that Drive, so share it only with people you trust. While the Google project is in testing mode the connection expires after 7 days: sign in again and rebuild.
 
 The app is not signed by Apple. The first time, the person opening it goes to System Settings, Privacy & Security, and chooses Open Anyway.
+
+## Telegram
+
+Messages can go through a Telegram bot in place of SMS. It needs no carrier approval.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and follow the two prompts. It gives you a token.
+2. On the server set `MESSAGING_PROVIDER=telegram` and `TELEGRAM_BOT_TOKEN=<the token>`. On Render also check that `APP_BASE_URL` is the site's `https://` address. Redeploy. The app registers itself with Telegram when it starts.
+3. A bot can only write to someone after they open it, so each person connects once. On the **Officers** page, click **Copy their link** next to a person and send it to them. Tapping it connects them and sends their welcome message. Or share the bot's general link (Settings, Texting): there the person taps **Share my phone number** and is matched to the officer list by that number.
+
+One Telegram account is one person. Tapping another person's link moves the account to that person, which is handy when a few teammates play the demo roles.
+
+On a laptop (`http://localhost`) the app asks Telegram for new messages instead of receiving them. A bot can do only one or the other, so running locally with the same token takes the bot away from the deployed site until that site restarts. Use a second bot for local work, or set `TELEGRAM_POLLING=off` to send without receiving.
+
+## Payment
+
+The pink **Pay $50** button opens a Stripe Payment Link.
+
+1. In Stripe (test mode is fine), create a Payment Link for $50. Under **After payment**, choose "Don't show confirmation page" and send people to `<APP_BASE_URL>/paid?session_id={CHECKOUT_SESSION_ID}`.
+2. Set `STRIPE_PAYMENT_LINK=<the link>` and `STRIPE_SECRET_KEY=<the secret key, sk_test_...>` on the server.
+
+When the person comes back, the app asks Stripe whether that checkout was paid and by which chapter, then shows **Paid** under Settings. In test mode the card is 4242 4242 4242 4242 with any future date and any three digits. Without `STRIPE_SECRET_KEY` the return alone marks the chapter as paid, which is only fit for a demo. Without `STRIPE_PAYMENT_LINK` the button shows the "free for now" notice.

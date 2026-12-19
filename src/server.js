@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { get, all, run, newToken, sessionSecret, SECTION_TITLES, DEFAULT_QUESTIONS, cardQuestions } from './db.js';
 import { provider, thread, clearThread, validTwilioSignature, canText, consentRequired, submitOptIn } from './messaging.js';
 import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
+import { webhookSecret, botUsername, botLink, personLink } from './telegram.js';
+import { onTelegramUpdate, startTelegram } from './telegram-bot.js';
 import { ensureChapterFiles, ensureCard, deleteCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
 import { googleEnabled, authUrl, exchangeCode } from './google.js';
 import { seedDemo } from './seed.js';
@@ -27,6 +29,11 @@ const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';'
 function setCookie(res, name, value, maxAge) {
   res.append('Set-Cookie', `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
 }
+const { STRIPE_PAYMENT_LINK: STRIPE_LINK, STRIPE_SECRET_KEY: STRIPE_KEY } = process.env;
+const STRIPE_API = (process.env.STRIPE_API_URL || 'https://api.stripe.com').replace(/\/$/, '');
+/** Names a chapter to Stripe without exposing anything a stranger could use. Letters, digits and _ only. */
+const payRef = (chapterId) => `${chapterId}_${sign('pay:' + chapterId).slice(0, 24)}`;
+
 const signIn = (res, chapterId) => setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
 
 async function cookieChapter(req) {
@@ -103,7 +110,7 @@ app.get('/api/state', async (req, res) => {
   // Independent reads run together: with Turso each one is a network round trip, and this page is polled.
   const [people, checkins, cardRows, sections, answers, waiting, savedCheckin, savedAdvisor] = await Promise.all([
     // Consent is matched by phone number. Only people on this chapter's own list are shown.
-    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, c.consented_at AS consent_at,
+    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, p.telegram_id IS NOT NULL AS on_telegram, c.consented_at AS consent_at,
         CASE WHEN c.phone IS NULL THEN 'none' WHEN c.revoked_at IS NOT NULL THEN 'stopped' ELSE 'yes' END AS consent
       FROM people p LEFT JOIN sms_consent c ON c.phone = p.phone
       WHERE p.chapter_id = ? ORDER BY p.is_advisor, p.role, p.is_outgoing DESC, p.name`, ch.id),
@@ -128,8 +135,11 @@ app.get('/api/state', async (req, res) => {
       checkin: checkin ? { status: checkin.status, at: questions.slice(0, checkin.q_index + 1).filter(Boolean).length, of: questions.filter(Boolean).length } : null,
     };
   });
+  // With Telegram, each person connects through their own link to the bot.
+  const telegram = provider === 'telegram' ? { bot: await botUsername(), url: await botLink() } : null;
+  if (telegram) for (const p of people) p.telegram_link = p.on_telegram ? null : await personLink(p.id);
   res.json({
-    signedIn: true, ...config,
+    signedIn: true, ...config, telegram,
     chapter: {
       name: ch.name, storage: ch.storage, email: ch.google_email, paid: Boolean(ch.paid),
       folderUrl: folderUrl(ch), answersUrl: answersUrl(ch), syncError: ch.sync_error,
@@ -138,7 +148,7 @@ app.get('/api/state', async (req, res) => {
     savedThisTerm: { checkin: savedCheckin.n, advisor: savedAdvisor.n },
     eutaktosNumber: provider === 'twilio' ? process.env.TWILIO_PHONE_NUMBER : null,
     consentRequired, smsUrl: baseUrl() + '/sms',
-    stripeLink: process.env.STRIPE_PAYMENT_LINK || null,
+    payUrl: payUrl(ch), payTest: /\/test_/.test(STRIPE_LINK || ''),
   });
 });
 
@@ -237,7 +247,12 @@ app.post('/api/checkin/start', admin, wrap(async (req, res) => {
   const textable = await Promise.all(outgoing.map((p) => canText(p.phone)));
   const skipped = outgoing.filter((p, i) => !textable[i]).map((p) => p.name);
   const started = await startCheckin(req.chapter);
-  if (!started && skipped.length) return res.status(400).json({ error: `Nothing was sent. ${skipped.join(', ')} ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts yet. Send ${skipped.length === 1 ? 'them' : 'each of them'} the link under Settings, Texting.` });
+  if (!started && skipped.length) {
+    const one = skipped.length === 1;
+    return res.status(400).json({ error: provider === 'telegram'
+      ? `Nothing was sent. ${skipped.join(', ')} ${one ? "hasn't" : "haven't"} connected to the Telegram bot yet. Send ${one ? 'them their' : 'each of them their'} link from the Officers page.`
+      : `Nothing was sent. ${skipped.join(', ')} ${one ? "hasn't" : "haven't"} opted in to texts yet. Send ${one ? 'them' : 'each of them'} the link under Settings, Texting.` });
+  }
   if (!started) return res.status(400).json({ error: 'No one is marked as outgoing yet. On the Officers page, set an officer\'s status to Outgoing.' });
   res.json({ ok: true, started, skipped });
 }));
@@ -307,6 +322,50 @@ app.post('/webhooks/twilio', (req, res) => {
   res.type('text/xml').send('<Response/>');
 });
 
+// ---------- Telegram webhook ----------
+
+// Telegram repeats the secret set in startTelegram() on every call. Answer straight away
+// and handle the message after, so a slow Drive call never makes Telegram send it twice.
+app.post('/webhooks/telegram', (req, res) => {
+  const given = String(req.get('X-Telegram-Bot-Api-Secret-Token') || '');
+  const ok = provider === 'telegram' && given.length === webhookSecret.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(webhookSecret));
+  if (!ok) return res.status(403).send('Forbidden');
+  res.json({ ok: true });
+  onTelegramUpdate(req.body).catch((err) => console.error('Telegram update failed:', err));
+});
+
+// ---------- Payment (Stripe Payment Link) ----------
+
+// The pink "Pay" button opens STRIPE_PAYMENT_LINK with a reference to the chapter. In
+// Stripe, the link's "After payment" setting must send people back to
+//   <APP_BASE_URL>/paid?session_id={CHECKOUT_SESSION_ID}
+// With STRIPE_SECRET_KEY set, the payment is confirmed with Stripe before the chapter is
+// marked as paid. Without it the return alone is trusted, which is only fit for a demo.
+function payUrl(ch) {
+  if (!STRIPE_LINK || ch.paid) return null;
+  return STRIPE_LINK + (STRIPE_LINK.includes('?') ? '&' : '?') + 'client_reference_id=' + payRef(ch.id);
+}
+
+async function paidChapterId(sessionId, signedInId) {
+  if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) return null;
+  if (!STRIPE_KEY) return signedInId;
+  const res = await fetch(`${STRIPE_API}/v1/checkout/sessions/${sessionId}`, { headers: { Authorization: `Bearer ${STRIPE_KEY}` } });
+  const session = await res.json().catch(() => ({}));
+  if (!res.ok || !['paid', 'no_payment_required'].includes(session.payment_status)) return null;
+  // The reference says which chapter paid, even if the person comes back in another browser.
+  const ref = String(session.client_reference_id || '');
+  const id = Number(ref.split('_')[0]);
+  return Number.isInteger(id) && ref.length === payRef(id).length && crypto.timingSafeEqual(Buffer.from(ref), Buffer.from(payRef(id))) ? id : null;
+}
+
+app.get('/paid', wrap(async (req, res) => {
+  const ch = await currentChapter(req);
+  const id = await paidChapterId(String(req.query.session_id || ''), ch?.id ?? null);
+  if (id == null) return res.redirect('/?paid=0');
+  await run('UPDATE chapters SET paid = 1 WHERE id = ?', id);
+  res.redirect('/?paid=1');
+}));
+
 // ---------- App-hosted role card and answers pages (demo chapter only) ----------
 
 const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -355,7 +414,8 @@ const port = Number(process.env.PORT || 3000);
 // HOST=127.0.0.1 keeps the app private to this computer (the desktop app sets it).
 const onListen = () => {
   console.log(`Eutaktos is running at ${baseUrl()}`);
-  console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : 'in-app phone panel'}`);
+  console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : provider === 'telegram' ? 'Telegram bot' : 'in-app phone panel'}`);
+  startTelegram().then((line) => line && console.log('  ' + line)).catch((err) => console.error('Telegram start-up failed:', err));
   console.log(`  sign-in: ${googleEnabled ? 'Google' : 'demo chapter only (set GOOGLE_CLIENT_ID to enable Google)'}`);
 };
 if (process.env.HOST) app.listen(port, process.env.HOST, onListen);

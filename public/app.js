@@ -122,12 +122,16 @@ function renderOverview() {
   const saved = state.savedThisTerm;
   setHtml($('facts'), `
     <div><dt>Chapter Google Drive</dt><dd>${isDemo() ? 'Not connected<span class="meta">Demo chapter</span>' : esc(ch.email)}</dd></div>
-    <div><dt>Your chapter's Eutaktos number</dt><dd>${state.eutaktosNumber ? esc(phone(state.eutaktosNumber)) : 'Demo phone'}<span class="meta">${plural(officers, 'officer')} on file</span></dd></div>
+    <div><dt>Your chapter's Eutaktos number</dt><dd>${state.eutaktosNumber ? esc(phone(state.eutaktosNumber)) : state.telegram ? (state.telegram.bot ? 'Telegram · @' + esc(state.telegram.bot) : 'Telegram') : 'Demo phone'}<span class="meta">${plural(officers, 'officer')} on file</span></dd></div>
     <div><dt>Answers saved this term</dt><dd>${saved.checkin + saved.advisor}<span class="meta">${saved.checkin} from check-ins, ${saved.advisor} from the advisor</span></dd></div>`);
 }
 
 // Texting consent, matched by phone number. Shown only when real SMS is on.
 function consentPill(p) {
+  if (state.telegram) {
+    return `<div class="td-pill">${p.on_telegram ? '<span class="pill ok">On Telegram</span>'
+      : `<span class="pill none">Not connected · no messages sent</span>${p.telegram_link ? ` <button class="link" data-copy-tg="${p.id}" aria-label="Copy the Telegram link for ${esc(p.name)}">Copy their link</button>` : ''}`}</div>`;
+  }
   if (!state.consentRequired) return '';
   const pill = p.consent === 'yes' ? `<span class="pill ok">Opted in · ${shortDate(p.consent_at.slice(0, 10))}</span>`
     : p.consent === 'stopped' ? '<span class="pill none">Opted out · no texts sent</span>'
@@ -195,7 +199,7 @@ function renderSettings() {
 
   let pay;
   if (ch.paid) pay = '<p><span class="pill ok">Paid</span></p><p>Your chapter is a founding chapter for the spring 2027 term.</p>';
-  else if (state.stripeLink) pay = `<p>$50 for the spring 2027 term. This is the founding-chapter price.</p><div class="actions"><a class="btn primary" href="${esc(state.stripeLink)}" target="_blank" rel="noopener">Pay $50</a></div>`;
+  else if (state.payUrl) pay = `<p>$50 for the spring 2027 term. This is the founding-chapter price.</p>${state.payTest ? '<p class="meta">Test mode: no real money moves. Use card 4242 4242 4242 4242, any future date and any three digits.</p>' : ''}<div class="actions"><a class="btn primary" href="${esc(state.payUrl)}">Pay $50</a></div>`;
   else pay = '<p>$50 for the spring 2027 term. This is the founding-chapter price.</p><p class="meta">Card payment is not connected on this computer yet.</p>';
   setHtml($('pay'), pay);
 }
@@ -206,6 +210,7 @@ function renderTexting() {
   // Keep the link box as it is while someone is copying from it.
   if (el.contains(document.activeElement) && document.activeElement.id === 'sms-link') return;
   const people = state.people;
+  if (state.telegram) return renderTelegram(el, people);
   const yes = people.filter((p) => p.consent === 'yes');
   const intro = state.eutaktosNumber
     ? `<p>Your chapter's Eutaktos number is <strong>${esc(phone(state.eutaktosNumber))}</strong>. Eutaktos texts a person only after they opt in on the page below. It sends nothing to anyone else.</p>`
@@ -226,6 +231,25 @@ function renderTexting() {
     ${people.length
       ? `<p>${yes.length} of ${people.length} on your list ${yes.length === 1 ? 'has' : 'have'} opted in. Numbers are matched to the opt-in page by phone.</p>
          <div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th>Texting</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<p class="empty">No one is on your list yet. Add your officers on the <a href="#officers">Officers</a> page.</p>'}`);
+}
+
+// The Texting card when messages go through the chapter's Telegram bot.
+function renderTelegram(el, people) {
+  const t = state.telegram;
+  const on = people.filter((p) => p.on_telegram);
+  const rows = people.map((p) => `
+    <tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.role)}</td>
+    <td>${p.on_telegram ? '<span class="pill ok">On Telegram</span>' : '<span class="pill none">Not connected</span>'}</td></tr>`).join('');
+  setHtml(el, `${t.bot
+      ? `<p>Messages go through the Telegram bot <strong>@${esc(t.bot)}</strong>. A bot can only write to someone after they open it, so each person connects once.</p>`
+      : '<p class="error">Telegram is switched on, but the bot could not be reached. Check TELEGRAM_BOT_TOKEN.</p>'}
+    <p>On the <a href="#officers">Officers</a> page, copy each person's own link and send it to them. Tapping it connects them straight away.</p>
+    ${t.url ? `<p>Or share the bot's general link, <a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url.replace('https://', ''))}</a>. There, a person taps "Share my phone number" and is matched to your list by that number.</p>` : ''}
+    <h3>Who is connected</h3>
+    ${people.length
+      ? `<p>${on.length} of ${people.length} on your list ${on.length === 1 ? 'is' : 'are'} connected.</p>
+         <div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Telegram</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : '<p class="empty">No one is on your list yet. Add your officers on the <a href="#officers">Officers</a> page.</p>'}`);
 }
 
@@ -286,21 +310,44 @@ async function sendText() {
 $('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); sessionStorage.setItem('startGate', '1'); await refresh(); showStartGate(); };
 
 // Pay to start: shown once after signing in (Google comes back with ?start=1).
-// During the demo period the pink button only leads to the "free for now" notice.
+// With a Stripe link set, the pink button opens Stripe's checkout, and Stripe sends the
+// person back with ?paid=1. Without one, the button leads to the "free for now" notice.
+function payNote(title, text) {
+  $('pay-note-title').textContent = title;
+  $('pay-note-text').textContent = text;
+  $('pay-ask').hidden = true;
+  $('pay-free').hidden = false;
+  if (!$('pay-dialog').open) $('pay-dialog').showModal();
+  $('pay-close').focus();
+}
 function showStartGate() {
   const url = new URL(location.href);
-  if (url.searchParams.has('start')) {
-    sessionStorage.setItem('startGate', '1');
+  const paid = url.searchParams.get('paid');
+  if (url.searchParams.has('start')) sessionStorage.setItem('startGate', '1');
+  if (paid !== null || url.searchParams.has('start')) {
     url.searchParams.delete('start');
+    url.searchParams.delete('paid');
     history.replaceState(null, '', url);
   }
-  if (!state?.signedIn || !sessionStorage.getItem('startGate') || $('pay-dialog').open) return;
+  if (!state?.signedIn || $('pay-dialog').open) return;
+  if (paid !== null) {
+    sessionStorage.removeItem('startGate');
+    return paid === '1' && state.chapter.paid
+      ? payNote('Payment received', 'Thank you. Your chapter is a founding chapter for the spring 2027 term.')
+      : payNote("We couldn't confirm the payment", 'Nothing was changed. You can try again from Settings.');
+  }
+  if (!sessionStorage.getItem('startGate')) return;
   sessionStorage.removeItem('startGate');
+  if (state.chapter.paid) return;
+  $('pay-test').hidden = !(state.payUrl && state.payTest);
   $('pay-ask').hidden = false;
   $('pay-free').hidden = true;
   $('pay-dialog').showModal();
 }
-$('pay-go').onclick = () => { $('pay-ask').hidden = true; $('pay-free').hidden = false; $('pay-close').focus(); };
+$('pay-go').onclick = () => {
+  if (state.payUrl) { location.href = state.payUrl; return; }
+  payNote('You are lucky.', 'Eutaktos is still under construction and, for now, you get to try it for free!');
+};
 $('pay-close').onclick = () => $('pay-dialog').close();
 // The first step has no way out except the button; the notice closes with X or Esc.
 $('pay-dialog').addEventListener('cancel', (e) => { if (!$('pay-ask').hidden) e.preventDefault(); });
@@ -351,7 +398,9 @@ personForm.onsubmit = async (e) => {
     personForm.reset();
     kindChanged();
     $('person-error').textContent = '';
-    $('person-note').textContent = added.texted ? '' : `${who} is on your list, but no welcome text was sent. They have not opted in. Send them the link under Settings, Texting.`;
+    $('person-note').textContent = added.texted ? ''
+      : state.telegram ? `${who} is on your list. Copy their Telegram link from the list above and send it to them; their welcome message arrives when they tap it.`
+      : `${who} is on your list, but no welcome text was sent. They have not opted in. Send them the link under Settings, Texting.`;
     personForm.name.focus();
     await refresh();
     // Show the new person's phone, so their welcome text is on screen straight away.
@@ -375,6 +424,14 @@ document.addEventListener('click', async (e) => {
     catch { $('sms-link').select(); note.textContent = 'Press Ctrl+C or Cmd+C to copy.'; }
     return;
   }
+  const tgCopy = e.target.closest('[data-copy-tg]');
+  if (tgCopy) {
+    const person = state.people.find((p) => String(p.id) === tgCopy.dataset.copyTg);
+    if (!person?.telegram_link) return;
+    try { await navigator.clipboard.writeText(person.telegram_link); $('person-note').textContent = `Link for ${person.name} copied. Send it to them; tapping it connects them to the bot.`; }
+    catch { window.prompt(`Copy this link and send it to ${person.name}:`, person.telegram_link); }
+    return;
+  }
   const texts = e.target.closest('[data-texts]');
   if (texts) {
     const person = state.people.find((p) => String(p.id) === texts.dataset.texts);
@@ -392,7 +449,7 @@ $('start-checkin').onclick = async () => {
   try {
     const { started, skipped } = await api('POST', '/api/checkin/start');
     note.textContent = `Sent to ${plural(started, 'outgoing officer')}.`
-      + (skipped.length ? ` Not sent to ${skipped.join(', ')}, who ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts.` : '');
+      + (skipped.length ? ` Not sent to ${skipped.join(', ')}, who ${skipped.length === 1 ? "hasn't" : "haven't"} ${state.telegram ? 'connected to the Telegram bot' : 'opted in to texts'}.` : '');
     await refresh();
     const first = state.people.find((p) => p.is_outgoing);
     if (first && demoPhone()) { $('phone-who').value = first.phone; pollThread(); }

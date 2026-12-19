@@ -1,7 +1,7 @@
 // The single incoming-message handler, plus the texts the app starts itself
 // (welcome, check-in). Works the same for the in-app phone and real SMS.
 import { get, all, run, cardQuestions } from './db.js';
-import { sendMessage, recordIncoming, canText, revokeConsent } from './messaging.js';
+import { sendMessage, recordIncoming, canText, revokeConsent, provider } from './messaging.js';
 import { ensureCard, syncCard, saveAnswer, cardUrl, pullCard, pullFromDrive } from './drive.js';
 import { search, categorize } from './search.js';
 import { today, fmtMonthYear, normalizePhone } from './util.js';
@@ -58,9 +58,18 @@ async function route(from, text) {
 
 export async function sendWelcome(person) {
   const ch = await chapterOf(person);
-  const text = person.is_advisor
-    ? `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact. When an officer asks a question with no saved answer, I'll text it to you. Just reply to answer. Reply PRIVATE if it shouldn't be saved. Reply STOP to opt out or HELP for help.`
-    : `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact and text it any question about your role. Reply STOP to opt out or HELP for help.`;
+  // STOP and HELP are carrier keywords for SMS; in a Telegram chat there is no contact to save.
+  const chat = provider === 'telegram';
+  let text;
+  if (person.is_advisor) {
+    text = chat
+      ? `Hi ${firstName(person)}, this is your chapter's Eutaktos. When an officer asks a question with no saved answer, I'll send it to you here. Just reply to answer. Reply PRIVATE if it shouldn't be saved.`
+      : `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact. When an officer asks a question with no saved answer, I'll text it to you. Just reply to answer. Reply PRIVATE if it shouldn't be saved. Reply STOP to opt out or HELP for help.`;
+  } else {
+    text = chat
+      ? `Hi ${firstName(person)}, this is your chapter's Eutaktos. Message me here with any question about your role.`
+      : `Hi ${firstName(person)}, this is your chapter's Eutaktos. Save this contact and text it any question about your role. Reply STOP to opt out or HELP for help.`;
+  }
   await sendMessage(person.phone, text);
   if (!person.is_advisor && !person.is_outgoing) {
     const card = await ensureCard(ch, person.role);

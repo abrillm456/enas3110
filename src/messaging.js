@@ -1,15 +1,18 @@
 // The one swappable messaging module (README section 6).
 // Everything else calls sendMessage(to, text) and receives texts through the
-// single incoming handler in conversation.js. Two providers:
-//   inapp  - the "phone" panel in the web app (Plan B, used for the demo)
-//   twilio - real SMS (Plan A), on when the TWILIO_* variables are set
+// single incoming handler in conversation.js. Three providers:
+//   inapp    - the "phone" panel in the web app (used for the demo)
+//   twilio   - real SMS, on when the TWILIO_* variables are set
+//   telegram - the chapter's Telegram bot (see telegram.js), on when TELEGRAM_BOT_TOKEN is set
+//              and Twilio is not, or with MESSAGING_PROVIDER=telegram
 import crypto from 'node:crypto';
 import { get, run } from './db.js';
 import { baseUrl, normalizePhone } from './util.js';
+import { telegramConfigured, telegramReachable, sendTelegram } from './telegram.js';
 
 const { TWILIO_ACCOUNT_SID: SID, TWILIO_AUTH_TOKEN: TOKEN, TWILIO_PHONE_NUMBER: FROM } = process.env;
 
-export const provider = process.env.MESSAGING_PROVIDER || (SID && TOKEN && FROM ? 'twilio' : 'inapp');
+export const provider = process.env.MESSAGING_PROVIDER || (SID && TOKEN && FROM ? 'twilio' : telegramConfigured ? 'telegram' : 'inapp');
 
 // ---------- Consent ----------
 // With real SMS on, Eutaktos texts a number only after that person ticked the box on /sms.
@@ -21,7 +24,7 @@ export const CONSENT_TEXT = "I agree to receive text messages from Eutaktos abou
 export const consentRequired = provider === 'twilio';
 export const hasConsent = async (phone) => Boolean(await get('SELECT 1 AS x FROM sms_consent WHERE phone = ? AND revoked_at IS NULL', phone));
 /** Whether sendMessage will actually send to this number. */
-export const canText = async (phone) => !consentRequired || (await hasConsent(phone));
+export const canText = async (phone) => (provider === 'telegram' ? telegramReachable(phone) : !consentRequired || (await hasConsent(phone)));
 
 const squash = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -63,6 +66,7 @@ export async function sendMessage(to, text) {
     record(to, 'out', text);
     return true;
   }
+  if (provider === 'telegram') return sendTelegram(to, text);
   if (!(await hasConsent(to))) {
     console.log(`Not sent to ***${String(to).slice(-4)}: no recorded SMS consent.`);
     return false;
