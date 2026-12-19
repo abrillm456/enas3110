@@ -30,9 +30,9 @@ Every screen and text message follows [design_system.md](design_system.md). The 
 
 Only the administrator sees the web app. Everyone else only texts. While real texting is off, the phone panel on the right stands in for each person's phone, and **Open texts** on the Officers page opens one person's texts in a window of their own (`/text`).
 
-1. On **Overview**, click **Load the demo officers and last year's treasurer card**.
-2. **Check-in:** click **Start check-in**. The phone switches to Maria (outgoing treasurer). Answer two questions, then click **Open role card** next to Treasurer to show the answers with today's date.
-3. **Saved answer:** switch the phone to Dani (the new treasurer) and send `where are last year's reimbursements?` The reply quotes the Treasurer role card.
+1. On **Overview**, click **Load the demo officers**. The Treasurer role card starts empty.
+2. **Check-in:** click **Start check-in**. The phone switches to Maria (outgoing treasurer). Answer the five questions, then click **Open role card** next to Treasurer to show the answers with today's date.
+3. **Saved answer:** switch the phone to Dani (the new treasurer) and send `where are last year's reimbursements?` The reply quotes what Maria just wrote in the Treasurer role card.
 4. **New question:** as Dani, send `do we need insurance for the step show?` It shows under **Waiting for the advisor**. Switch the phone to Dr. Ellis (advisor) and reply. Switch back to Dani and ask again. The saved answer is on the **Questions** page.
 
 With Google sign-in, the role cards are Google Docs in the chapter's Drive, and the app reads them again before every answer. Edit a card in Google Docs, ask the question again, and the reply quotes the new text.

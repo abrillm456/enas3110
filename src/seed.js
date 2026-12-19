@@ -15,7 +15,8 @@ export function demoPeople(ch) {
   ];
 }
 
-// Last year's treasurer card, so there is something to find before the check-in.
+// A filled treasurer card. The demo no longer loads it, so the card can be completed live
+// in the check-in; the tests still use it (seedDemo(ch, { withCard: true })).
 const TREASURER_CARD = [
   'Collect dues, log reimbursements in the sheet, send the report to the advisor.',
   'Quarterly audit, Sep 30; national financial report, Mar 15.',
@@ -25,12 +26,14 @@ const TREASURER_CARD = [
 ];
 const CARD_DATE = '2026-05-08';
 
-export async function seedDemo(ch) {
+export async function seedDemo(ch, { withCard = false } = {}) {
   for (const p of demoPeople(ch)) {
     if (await get('SELECT 1 AS x FROM people WHERE phone = ?', p.phone)) continue;
     await run('INSERT INTO people (chapter_id, name, phone, role, is_advisor, is_outgoing) VALUES (?, ?, ?, ?, ?, ?)', ch.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing);
   }
+  // The Treasurer card starts empty ("Not started") and Maria fills it in during the check-in.
   const card = await ensureCard(ch, 'Treasurer');
+  if (!withCard) return;
   for (const [idx, answer] of TREASURER_CARD.entries()) {
     await run('INSERT OR IGNORE INTO sections (card_id, idx, answer, date) VALUES (?, ?, ?, ?)', card.id, idx, answer, CARD_DATE);
   }

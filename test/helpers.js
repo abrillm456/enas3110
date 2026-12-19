@@ -7,7 +7,7 @@ let n = 0;
 export async function demoChapter() {
   const { lastInsertRowid: id } = await run("INSERT INTO chapters (token, name, storage) VALUES (?, ?, 'local')", newToken(), `Test Chapter ${++n}`);
   const ch = await get('SELECT * FROM chapters WHERE id = ?', id);
-  await seedDemo(ch);
+  await seedDemo(ch, { withCard: true });
   const [maria, dani, advisor] = demoPeople(ch).map((p) => p.phone);
   return { ch, maria, dani, advisor };
 }
