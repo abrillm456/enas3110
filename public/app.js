@@ -49,6 +49,9 @@ const shortDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US
 const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const isDemo = () => state.chapter.storage !== 'google';
 const demoPhone = () => state.provider === 'inapp';
+const onTelegram = () => state.provider === 'telegram';
+/** How a person joins texting: "connected on Telegram" or "opted in to texts". */
+const joined = () => (onTelegram() ? 'connected on Telegram' : 'opted in to texts');
 const seedLink = () => (state.demoLogin && demoPhone() ? `<button class="link" data-seed>Load the demo officers and last year's treasurer card</button>` : '');
 
 function render() {
@@ -122,16 +125,17 @@ function renderOverview() {
   const saved = state.savedThisTerm;
   setHtml($('facts'), `
     <div><dt>Chapter Google Drive</dt><dd>${isDemo() ? 'Not connected<span class="meta">Demo chapter</span>' : esc(ch.email)}</dd></div>
-    <div><dt>Your chapter's Eutaktos number</dt><dd>${state.eutaktosNumber ? esc(phone(state.eutaktosNumber)) : 'Demo phone'}<span class="meta">${plural(officers, 'officer')} on file</span></dd></div>
+    <div><dt>Your chapter's Eutaktos number</dt><dd>${state.eutaktosNumber ? esc(phone(state.eutaktosNumber)) : onTelegram() ? 'Telegram bot' : 'Demo phone'}<span class="meta">${plural(officers, 'officer')} on file</span></dd></div>
     <div><dt>Answers saved this term</dt><dd>${saved.checkin + saved.advisor}<span class="meta">${saved.checkin} from check-ins, ${saved.advisor} from the advisor</span></dd></div>`);
 }
 
 // Texting consent, matched by phone number. Shown only when real SMS is on.
 function consentPill(p) {
   if (!state.consentRequired) return '';
-  const pill = p.consent === 'yes' ? `<span class="pill ok">Opted in · ${shortDate(p.consent_at.slice(0, 10))}</span>`
+  const [yes, no] = onTelegram() ? ['Connected', 'Not connected'] : ['Opted in', 'Not opted in'];
+  const pill = p.consent === 'yes' ? `<span class="pill ok">${yes} · ${shortDate(p.consent_at.slice(0, 10))}</span>`
     : p.consent === 'stopped' ? '<span class="pill none">Opted out · no texts sent</span>'
-    : '<span class="pill none">Not opted in · no texts sent</span>';
+    : `<span class="pill none">${no} · no texts sent</span>`;
   return `<div class="td-pill">${pill}</div>`;
 }
 
@@ -207,6 +211,7 @@ function renderTexting() {
   if (el.contains(document.activeElement) && document.activeElement.id === 'sms-link') return;
   const people = state.people;
   const yes = people.filter((p) => p.consent === 'yes');
+  if (onTelegram()) return renderTelegram(el, people, yes);
   const intro = state.eutaktosNumber
     ? `<p>Your chapter's Eutaktos number is <strong>${esc(phone(state.eutaktosNumber))}</strong>. Eutaktos texts a person only after they opt in on the page below. It sends nothing to anyone else.</p>`
     : '<p>Texting happens in the demo phone on this page. Real texting turns on when the carrier approves our number. Once it is on, Eutaktos texts a person only after they opt in on the page below.</p>';
@@ -226,6 +231,28 @@ function renderTexting() {
     ${people.length
       ? `<p>${yes.length} of ${people.length} on your list ${yes.length === 1 ? 'has' : 'have'} opted in. Numbers are matched to the opt-in page by phone.</p>
          <div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th>Texting</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<p class="empty">No one is on your list yet. Add your officers on the <a href="#officers">Officers</a> page.</p>'}`);
+}
+
+// The Texting card on Telegram: the bot link and who has connected.
+function renderTelegram(el, people, yes) {
+  const link = state.telegramLink;
+  const rows = people.map((p) => `
+    <tr><td><strong>${esc(p.name)}</strong></td><td>${esc(p.role)}</td><td class="nowrap">${esc(phone(p.phone))}</td>
+    <td>${p.consent === 'yes' ? `<span class="pill ok">Connected · ${shortDate(p.consent_at.slice(0, 10))}</span>`
+      : p.consent === 'stopped' ? '<span class="pill none">Stopped</span>' : '<span class="pill none">Not connected</span>'}</td></tr>`).join('');
+  setHtml(el, `<p>Eutaktos messages your officers and advisor on Telegram while carrier approval for text messages is pending. Each person opens the link below, taps <strong>Start</strong>, then taps <strong>Share my phone number</strong>. Eutaktos matches the number to your officer list and messages only people who have connected.</p>
+    ${link ? `<div class="copy-row">
+      <label>Telegram link<input id="sms-link" readonly value="${esc(link)}"></label>
+      <button type="button" class="btn" data-copy-sms>Copy link</button>
+      <span id="copy-note" class="meta" role="status"></span>
+    </div>
+    <p>Send this link to everyone on your list. They need the Telegram app.</p>` : '<p class="meta">The Telegram bot is not reachable right now. Check the server log.</p>'}
+    <p><a href="/privacy" target="_blank" rel="noopener">Privacy policy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p>
+    <h3>Who has connected</h3>
+    ${people.length
+      ? `<p>${yes.length} of ${people.length} on your list ${yes.length === 1 ? 'has' : 'have'} connected.</p>
+         <div class="table-scroll"><table class="list"><thead><tr><th>Name</th><th>Role</th><th>Phone</th><th>Telegram</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : '<p class="empty">No one is on your list yet. Add your officers on the <a href="#officers">Officers</a> page.</p>'}`);
 }
 
@@ -351,7 +378,7 @@ personForm.onsubmit = async (e) => {
     personForm.reset();
     kindChanged();
     $('person-error').textContent = '';
-    $('person-note').textContent = added.texted ? '' : `${who} is on your list, but no welcome text was sent. They have not opted in. Send them the link under Settings, Texting.`;
+    $('person-note').textContent = added.texted ? '' : `${who} is on your list, but no welcome text was sent. They have not ${joined()} yet. Send them the link under Settings, Texting.${onTelegram() ? ' Their welcome message is sent when they connect.' : ''}`;
     personForm.name.focus();
     await refresh();
     // Show the new person's phone, so their welcome text is on screen straight away.
@@ -392,7 +419,7 @@ $('start-checkin').onclick = async () => {
   try {
     const { started, skipped } = await api('POST', '/api/checkin/start');
     note.textContent = `Sent to ${plural(started, 'outgoing officer')}.`
-      + (skipped.length ? ` Not sent to ${skipped.join(', ')}, who ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts.` : '');
+      + (skipped.length ? ` Not sent to ${skipped.join(', ')}, who ${skipped.length === 1 ? "hasn't" : "haven't"} ${joined()}.` : '');
     await refresh();
     const first = state.people.find((p) => p.is_outgoing);
     if (first && demoPhone()) { $('phone-who').value = first.phone; pollThread(); }

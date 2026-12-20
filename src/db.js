@@ -154,6 +154,15 @@ CREATE TABLE IF NOT EXISTS sms_consent (
   consented_at TEXT NOT NULL,       -- ISO timestamp
   revoked_at TEXT                   -- set when the person texts STOP
 );
+
+-- Telegram connections. A row is written only when a person starts the chapter's bot
+-- and shares their own number, which is matched to the officer list by phone.
+CREATE TABLE IF NOT EXISTS telegram_links (
+  phone TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  linked_at TEXT NOT NULL,          -- ISO timestamp
+  revoked_at TEXT                   -- set when the person sends STOP
+);
 `;
 
 await ready(async () => {

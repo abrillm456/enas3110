@@ -24,7 +24,7 @@ Open http://localhost:3000 and click **Open the demo chapter**. With no `.env` f
 
 Every screen and text message follows [design_system.md](design_system.md). The logo files are in `public/brand/`.
 
-`npm test` runs the three demo steps, the text message wordings, the 20-question search check and the texting consent checks.
+`npm test` runs the three demo steps, the text message wordings, the 20-question search check, the texting consent checks and the Telegram flow (against a fake Telegram).
 
 ## The Friday demo
 
@@ -46,6 +46,7 @@ Copy `.env.example` to `.env` and fill in what you have. Each part switches on b
 | Variables | What changes |
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in. Role cards become Google Docs and answers go to a Google Sheet, in an `Eutaktos` folder in the chapter's Drive. Scope is `drive.file` only. Add `<APP_BASE_URL>/auth/google/callback` as an authorised redirect URI. |
+| `TELEGRAM_BOT_TOKEN` | Messages go through the chapter's Telegram bot instead of the phone panel. Takes priority over Twilio. See Telegram below. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER` | Real SMS replaces the phone panel. Point the number's incoming-message webhook at `<APP_BASE_URL>/webhooks/twilio`. |
 | `STRIPE_PAYMENT_LINK` | Shows the "Pay $50" button in Settings. |
 | `SESSION_SECRET` | Optional. Keeps admin sign-ins valid across restarts. If blank, the app makes one and keeps it in the database. |
@@ -70,6 +71,20 @@ Create a free Turso database:
 With the Turso command line instead: `turso auth login`, `turso db create eutaktos`, `turso db show eutaktos --url`, `turso db tokens create eutaktos`.
 
 Check Turso's pricing page for the free plan's limits. The signed-in dashboard refreshes every few seconds, so leaving it open reads from the database all day. Building the desktop app (`npm run desktop:seed`) reads the local file only.
+
+## Telegram
+
+Carrier approval for automated SMS takes weeks, so while it is pending Eutaktos delivers the same conversation through a Telegram bot. Only `src/messaging.js` (sending) and `src/telegram.js` (receiving and connecting) know about Telegram; the check-in, search, role cards and advisor flow are unchanged.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and pick a name (`Eutaktos`) and a username ending in `bot`. Copy the token it gives you.
+2. Put it in `TELEGRAM_BOT_TOKEN` and restart. The log says `texting: Telegram bot`.
+3. In the web app, add each officer and the advisor with their real mobile number. **Settings, Texting** shows the bot link (`https://t.me/<username>`). Send it to everyone.
+4. Each person opens the link, taps **Start**, then **Share my phone number**. Telegram sends their own number (a forwarded contact is refused), Eutaktos matches it to the officer list and sends the welcome. Officers who haven't connected get nothing, and check-ins skip them and say so.
+5. Sending **STOP** or `/stop` disconnects a person; `/start` connects them again.
+
+On a public `https://` address (`APP_BASE_URL`), the app sets Telegram's webhook to `<APP_BASE_URL>/webhooks/telegram` at start-up, protected by a secret header. On `localhost` it polls Telegram instead, so it works on a laptop with no setup. **Use a separate bot for local testing:** starting the app locally with the hosted app's token removes the hosted webhook until the hosted app restarts.
+
+The demo officers (made-up numbers) only work with the in-app phone, so on Telegram add real people.
 
 ## Texting and consent
 
@@ -104,7 +119,8 @@ With real SMS on (the three `TWILIO_*` variables), Eutaktos sends nothing to a n
 
 | File | What it does |
 |---|---|
-| `src/messaging.js` | The one swappable texting module: `sendMessage(to, text)`, in-app phone or Twilio. Also texting consent: no consent, no text |
+| `src/messaging.js` | The one swappable texting module: `sendMessage(to, text)`, in-app phone, Telegram or Twilio. Also texting consent: no consent, no text |
+| `src/telegram.js` | Telegram: connecting a person by their shared phone number, the webhook and local polling, STOP and HELP |
 | `src/conversation.js` | The incoming-message handler: check-in, questions, advisor replies, PRIVATE |
 | `src/search.js` | Keyword search and threshold (no AI model) |
 | `src/drive.js`, `src/google.js` | Role cards and the answers sheet, in the app or in Google Drive. With Google sign-in, the app reads the Docs and the sheet again before every answer, so edits made in Drive count. |

@@ -7,6 +7,7 @@ import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
 import { ensureChapterFiles, ensureCard, deleteCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
 import { googleEnabled, authUrl, exchangeCode } from './google.js';
 import { seedDemo } from './seed.js';
+import { startTelegram, handleUpdate, webhookSecret, botLink } from './telegram.js';
 import { normalizePhone, escapeHtml, fmtDate, termStart, baseUrl } from './util.js';
 
 const app = express();
@@ -103,9 +104,10 @@ app.get('/api/state', async (req, res) => {
   // Independent reads run together: with Turso each one is a network round trip, and this page is polled.
   const [people, checkins, cardRows, sections, answers, waiting, savedCheckin, savedAdvisor] = await Promise.all([
     // Consent is matched by phone number. Only people on this chapter's own list are shown.
-    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, c.consented_at AS consent_at,
+    // On Telegram, the same columns say whether the person has connected the bot.
+    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, ${provider === 'telegram' ? 'c.linked_at' : 'c.consented_at'} AS consent_at,
         CASE WHEN c.phone IS NULL THEN 'none' WHEN c.revoked_at IS NOT NULL THEN 'stopped' ELSE 'yes' END AS consent
-      FROM people p LEFT JOIN sms_consent c ON c.phone = p.phone
+      FROM people p LEFT JOIN ${provider === 'telegram' ? 'telegram_links' : 'sms_consent'} c ON c.phone = p.phone
       WHERE p.chapter_id = ? ORDER BY p.is_advisor, p.role, p.is_outgoing DESC, p.name`, ch.id),
     all('SELECT c.* FROM checkins c JOIN people p ON p.id = c.person_id WHERE p.chapter_id = ?', ch.id),
     all('SELECT * FROM cards WHERE chapter_id = ? ORDER BY role', ch.id),
@@ -138,6 +140,7 @@ app.get('/api/state', async (req, res) => {
     savedThisTerm: { checkin: savedCheckin.n, advisor: savedAdvisor.n },
     eutaktosNumber: provider === 'twilio' ? process.env.TWILIO_PHONE_NUMBER : null,
     consentRequired, smsUrl: baseUrl() + '/sms',
+    telegramLink: provider === 'telegram' ? botLink() : null,
     stripeLink: process.env.STRIPE_PAYMENT_LINK || null,
   });
 });
@@ -237,7 +240,7 @@ app.post('/api/checkin/start', admin, wrap(async (req, res) => {
   const textable = await Promise.all(outgoing.map((p) => canText(p.phone)));
   const skipped = outgoing.filter((p, i) => !textable[i]).map((p) => p.name);
   const started = await startCheckin(req.chapter);
-  if (!started && skipped.length) return res.status(400).json({ error: `Nothing was sent. ${skipped.join(', ')} ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts yet. Send ${skipped.length === 1 ? 'them' : 'each of them'} the link under Settings, Texting.` });
+  if (!started && skipped.length) return res.status(400).json({ error: `Nothing was sent. ${skipped.join(', ')} ${skipped.length === 1 ? "hasn't" : "haven't"} ${provider === 'telegram' ? 'connected on Telegram' : 'opted in to texts'} yet. Send ${skipped.length === 1 ? 'them' : 'each of them'} the link under Settings, Texting.` });
   if (!started) return res.status(400).json({ error: 'No one is marked as outgoing yet. On the Officers page, set an officer\'s status to Outgoing.' });
   res.json({ ok: true, started, skipped });
 }));
@@ -307,6 +310,15 @@ app.post('/webhooks/twilio', (req, res) => {
   res.type('text/xml').send('<Response/>');
 });
 
+// ---------- Telegram webhook ----------
+
+app.post('/webhooks/telegram', (req, res) => {
+  if (provider !== 'telegram' || req.get('X-Telegram-Bot-Api-Secret-Token') !== webhookSecret) return res.status(403).send('Forbidden');
+  // Answer Telegram at once; the message is handled after, one at a time.
+  res.sendStatus(200);
+  handleUpdate(req.body).catch((err) => console.error('Telegram message failed:', err));
+});
+
 // ---------- App-hosted role card and answers pages (demo chapter only) ----------
 
 const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -355,8 +367,9 @@ const port = Number(process.env.PORT || 3000);
 // HOST=127.0.0.1 keeps the app private to this computer (the desktop app sets it).
 const onListen = () => {
   console.log(`Eutaktos is running at ${baseUrl()}`);
-  console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : 'in-app phone panel'}`);
+  console.log(`  texting: ${{ twilio: 'real SMS (Twilio)', telegram: 'Telegram bot' }[provider] || 'in-app phone panel'}`);
   console.log(`  sign-in: ${googleEnabled ? 'Google' : 'demo chapter only (set GOOGLE_CLIENT_ID to enable Google)'}`);
+  startTelegram();
 };
 if (process.env.HOST) app.listen(port, process.env.HOST, onListen);
 else app.listen(port, onListen);

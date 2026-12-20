@@ -1,15 +1,20 @@
 // The one swappable messaging module (README section 6).
 // Everything else calls sendMessage(to, text) and receives texts through the
-// single incoming handler in conversation.js. Two providers:
-//   inapp  - the "phone" panel in the web app (Plan B, used for the demo)
-//   twilio - real SMS (Plan A), on when the TWILIO_* variables are set
+// single incoming handler in conversation.js. Three providers:
+//   inapp    - the "phone" panel in the web app (Plan B, used for the demo)
+//   telegram - messages through the chapter's Telegram bot, on when TELEGRAM_BOT_TOKEN is set
+//   twilio   - real SMS (Plan A), on when the TWILIO_* variables are set
 import crypto from 'node:crypto';
 import { get, run } from './db.js';
 import { baseUrl, normalizePhone } from './util.js';
 
 const { TWILIO_ACCOUNT_SID: SID, TWILIO_AUTH_TOKEN: TOKEN, TWILIO_PHONE_NUMBER: FROM } = process.env;
 
-export const provider = process.env.MESSAGING_PROVIDER || (SID && TOKEN && FROM ? 'twilio' : 'inapp');
+const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+/** Tests point this at a fake Telegram. */
+const TG_API = process.env.TELEGRAM_API_BASE || 'https://api.telegram.org';
+
+export const provider = process.env.MESSAGING_PROVIDER || (TG_TOKEN ? 'telegram' : SID && TOKEN && FROM ? 'twilio' : 'inapp');
 
 // ---------- Consent ----------
 // With real SMS on, Eutaktos texts a number only after that person ticked the box on /sms.
@@ -18,8 +23,11 @@ export const provider = process.env.MESSAGING_PROVIDER || (SID && TOKEN && FROM 
 /** The wording next to the checkbox on /sms. public/sms.html must show exactly this. */
 export const CONSENT_TEXT = "I agree to receive text messages from Eutaktos about my chapter's officer handoff, including reminders, questions and replies. Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. Consent is optional and is not a condition of any purchase or membership.";
 
-export const consentRequired = provider === 'twilio';
-export const hasConsent = async (phone) => Boolean(await get('SELECT 1 AS x FROM sms_consent WHERE phone = ? AND revoked_at IS NULL', phone));
+// On Telegram, "consent" means the person started the bot and shared their own number.
+export const consentRequired = provider !== 'inapp';
+export const hasConsent = async (phone) => Boolean(provider === 'telegram'
+  ? await telegramChat(phone)
+  : await get('SELECT 1 AS x FROM sms_consent WHERE phone = ? AND revoked_at IS NULL', phone));
 /** Whether sendMessage will actually send to this number. */
 export const canText = async (phone) => !consentRequired || (await hasConsent(phone));
 
@@ -42,7 +50,30 @@ export async function submitOptIn({ name, chapter, phone, agree, text }) {
 }
 
 /** The person texted STOP. */
-export const revokeConsent = (phone) => run('UPDATE sms_consent SET revoked_at = ? WHERE phone = ? AND revoked_at IS NULL', new Date().toISOString(), phone);
+export const revokeConsent = (phone) => run(
+  `UPDATE ${provider === 'telegram' ? 'telegram_links' : 'sms_consent'} SET revoked_at = ? WHERE phone = ? AND revoked_at IS NULL`,
+  new Date().toISOString(), phone,
+);
+
+// ---------- Telegram ----------
+
+/** The Telegram chat linked to this phone number, if the person is connected. */
+export const telegramChat = async (phone) => (await get('SELECT chat_id FROM telegram_links WHERE phone = ? AND revoked_at IS NULL', phone))?.chat_id || null;
+
+/** Call the Telegram Bot API. Returns the result, or null if the call failed. */
+export async function telegram(method, body = {}) {
+  try {
+    const res = await fetch(`${TG_API}/bot${TG_TOKEN}/${method}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!json.ok) { console.error(`Telegram ${method} failed`, res.status, json.description || ''); return null; }
+    return json.result;
+  } catch (err) {
+    console.error(`Telegram ${method} failed`, err.message);
+    return null;
+  }
+}
 
 // In-app phone transcripts live in memory only, never in the database, so a
 // PRIVATE advisor reply is not stored anywhere after the server stops.
@@ -64,9 +95,10 @@ export async function sendMessage(to, text) {
     return true;
   }
   if (!(await hasConsent(to))) {
-    console.log(`Not sent to ***${String(to).slice(-4)}: no recorded SMS consent.`);
+    console.log(`Not sent to ***${String(to).slice(-4)}: ${provider === 'telegram' ? 'not connected on Telegram' : 'no recorded SMS consent'}.`);
     return false;
   }
+  if (provider === 'telegram') return Boolean(await telegram('sendMessage', { chat_id: await telegramChat(to), text }));
   const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${SID}/Messages.json`, {
     method: 'POST',
     headers: {
