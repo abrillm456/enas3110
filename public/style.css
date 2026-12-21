@@ -156,7 +156,23 @@ textarea { resize: vertical; }
 dialog { border: 1px solid var(--line); border-radius: 12px; padding: 24px; width: min(560px, calc(100vw - 32px)); background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
 dialog::backdrop { background: rgba(28, 26, 27, 0.4); }
 dialog form, #q-fields { display: grid; gap: 16px; }
-#pay-dialog { width: min(440px, calc(100vw - 32px)); padding: 32px; }
+#pay-dialog { width: min(480px, calc(100vw - 32px)); padding: 32px; }
+.pay-eyebrow { margin: 0; font-size: 14px; font-weight: 600; color: var(--rose); }
+.pay-step h2, .tour h2 { margin: 0; }
+.pay-price { margin: 0; display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 16px; background: var(--blush); border-radius: 12px; }
+.pay-price strong { font: 600 40px/1 var(--heading); }
+.pay-price span { color: var(--soft); }
+.pay-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.pay-list li { position: relative; padding-left: 28px; }
+.pay-list li::before { content: "\2713"; position: absolute; left: 0; top: 0; font-weight: 700; color: var(--ok-text); }
+.pay-test { margin: 0; padding: 12px 16px; background: var(--part-bg); color: var(--part-text); border-radius: 8px; font-size: 14px; }
+.pay-step .actions .btn { flex: 1; justify-content: center; min-height: 48px; font-weight: 600; }
+#tour-dialog { width: min(480px, calc(100vw - 32px)); padding: 32px; }
+.tour { display: grid; gap: 16px; }
+.tour p { margin: 0; }
+.checkin-roles { list-style: none; margin: 0 0 16px; padding: 0; border-top: 1px solid var(--line); }
+.checkin-roles li { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.checkin-roles .grow { flex: 1; min-width: 12ch; }
 .pay-step { display: grid; gap: 16px; position: relative; }
 .pay-step[hidden] { display: none; }
 #pay-free h2 { padding-right: 48px; }

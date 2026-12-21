@@ -77,6 +77,7 @@
       <section class="card">
         <h2>End-of-term check-in</h2>
         <p>Sends each outgoing officer five questions by text. Each reply goes into their role card with its date.</p>
+        <div id="checkin-roles"></div>
         <div class="actions">
           <button id="start-checkin" class="btn primary">Start check-in</button>
           <span id="checkin-note" class="meta" role="status"></span>
@@ -172,6 +173,11 @@
         <h2>Founding chapter</h2>
         <div id="pay"></div>
       </section>
+      <section class="card">
+        <h2>Tour</h2>
+        <p>A short walk through the five sections of the app.</p>
+        <div class="actions"><button type="button" id="tour-again" class="btn">Show the tour</button></div>
+      </section>
     </section>
   </main>
 
@@ -195,18 +201,40 @@
   </aside>
 </div>
 
-<!-- Shown once after sign-in. During the demo period the button leads to the free notice. -->
+<!-- Pay to start. With a Stripe link it stays until the chapter has paid; without one the button leads to the free notice. -->
 <dialog id="pay-dialog" aria-labelledby="pay-title">
   <div id="pay-ask" class="pay-step">
-    <h2 id="pay-title">Pay to start</h2>
-    <p>Eutaktos is $50 per chapter for the term.</p>
-    <p id="pay-test" class="meta" hidden>Test mode: no real money moves. On the next page use card 4242 4242 4242 4242, any future date and any three digits.</p>
+    <p class="pay-eyebrow">One step before you start</p>
+    <h2 id="pay-title">Start your chapter on Eutaktos</h2>
+    <p class="pay-price"><strong>$50</strong><span>per chapter, for the spring 2027 term</span></p>
+    <ul class="pay-list">
+      <li>A role card for every officer role, kept in your chapter's Google Drive</li>
+      <li>The end-of-term check-in, sent to each outgoing officer</li>
+      <li>Answers for incoming officers, word for word from the cards</li>
+      <li>Questions the cards can't answer go to your graduate advisor</li>
+    </ul>
+    <p class="meta">One payment covers the whole chapter. Officers and the advisor never pay. <span id="pay-stripe">You pay by card on Stripe's secure page. Eutaktos never sees your card number.</span></p>
+    <p id="pay-test" class="pay-test" hidden><strong>Test mode.</strong> No real money moves. On the next page use card 4242 4242 4242 4242, any future date and any three digits.</p>
     <div class="actions"><button type="button" id="pay-go" class="btn pink">Pay $50</button></div>
   </div>
   <div id="pay-free" class="pay-step" hidden>
     <button type="button" id="pay-close" class="dialog-x" aria-label="Close">&times;</button>
     <h2 id="pay-note-title">You are lucky.</h2>
     <p id="pay-note-text">Eutaktos is still under construction and, for now, you get to try it for free!</p>
+  </div>
+</dialog>
+
+<!-- Shown the first time someone opens the app: one step per section. -->
+<dialog id="tour-dialog" aria-labelledby="tour-title">
+  <div class="tour">
+    <p id="tour-count" class="pay-eyebrow"></p>
+    <h2 id="tour-title"></h2>
+    <p id="tour-text"></p>
+    <div class="actions end">
+      <button type="button" id="tour-skip" class="link">Skip the tour</button>
+      <button type="button" id="tour-back" class="btn">Back</button>
+      <button type="button" id="tour-next" class="btn primary">Next</button>
+    </div>
   </div>
 </dialog>
 
