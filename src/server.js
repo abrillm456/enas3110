@@ -254,6 +254,14 @@ app.delete('/api/people/:id', admin, async (req, res) => {
   res.json({ ok: true });
 });
 
+// Make the card for a role someone on the list holds, so its questions can be edited before the check-in.
+app.post('/api/cards', admin, wrap(async (req, res) => {
+  const role = String(req.body.role || '').trim().slice(0, 60);
+  const held = role && await get('SELECT 1 AS x FROM people WHERE chapter_id = ? AND is_advisor = 0 AND role = ? COLLATE NOCASE', req.chapter.id, role);
+  if (!held) return res.status(400).json({ error: 'No officer on your list has that role.' });
+  res.json({ ok: true, id: (await ensureCard(req.chapter, role)).id });
+}));
+
 app.post('/api/cards/:id/questions', admin, async (req, res) => {
   const card = await get('SELECT * FROM cards WHERE id = ? AND chapter_id = ?', req.params.id, req.chapter.id);
   if (!card) return res.status(404).json({ error: 'Not found.' });

@@ -82,6 +82,7 @@ function render() {
   $('try-it').hidden = !(isDemo() && demoPhone());
   $('try-load').hidden = state.people.length > 0;
   renderOverview();
+  renderCheckinRoles();
   renderCards();
   renderQuestions();
   renderPeople();
@@ -125,6 +126,16 @@ function renderOverview() {
     <div><dt>Chapter Google Drive</dt><dd>${isDemo() ? 'Not connected<span class="meta">Demo chapter</span>' : esc(ch.email)}</dd></div>
     <div><dt>Your chapter's Eutaktos number</dt><dd>${state.eutaktosNumber ? esc(phone(state.eutaktosNumber)) : state.telegram ? (state.telegram.bot ? 'Telegram · @' + esc(state.telegram.bot) : 'Telegram') : 'Demo phone'}<span class="meta">${plural(officers, 'officer')} on file</span></dd></div>
     <div><dt>Answers saved this term</dt><dd>${saved.checkin + saved.advisor}<span class="meta">${saved.checkin} from check-ins, ${saved.advisor} from the advisor</span></dd></div>`);
+}
+
+// Next to the Start check-in button: who will get it, and the questions each role is asked.
+function renderCheckinRoles() {
+  const outgoing = state.people.filter((p) => p.is_outgoing && !p.is_advisor);
+  setHtml($('checkin-roles'), outgoing.length
+    ? `<ul class="checkin-roles">${outgoing.map((p) => `
+        <li><span class="grow"><strong>${esc(p.role)}</strong><span class="meta"> · ${esc(p.name)}</span></span>
+        <button class="btn" data-questions-role="${esc(p.role)}" aria-label="Edit questions for ${esc(p.role)}">Edit questions</button></li>`).join('')}</ul>`
+    : '<p class="empty">No outgoing officers yet. Add them on the <a href="#officers">Officers</a> page; you can change each role\'s questions here before you start.</p>');
 }
 
 // Texting consent, matched by phone number. Shown only when real SMS is on.
@@ -308,11 +319,11 @@ async function sendText() {
 
 // ---------- Events ----------
 
-$('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); sessionStorage.setItem('startGate', '1'); await refresh(); showStartGate(); };
+$('demo-btn').onclick = async () => { await api('POST', '/auth/demo'); sessionStorage.removeItem('freeSeen'); await refresh(); showStartGate(); };
 
-// Pay to start: shown once after signing in (Google comes back with ?start=1).
-// With a Stripe link set, the pink button opens Stripe's checkout, and Stripe sends the
-// person back with ?paid=1. Without one, the button leads to the "free for now" notice.
+// Pay to start. With a Stripe link set, the gate is there on every visit until the chapter
+// has paid: the pink button opens Stripe's checkout, and Stripe sends the person back with
+// ?paid=1. Without a link, the button leads to the "free for now" notice, once per sign-in.
 function payNote(title, text) {
   $('pay-note-title').textContent = title;
   $('pay-note-text').textContent = text;
@@ -324,23 +335,25 @@ function payNote(title, text) {
 function showStartGate() {
   const url = new URL(location.href);
   const paid = url.searchParams.get('paid');
-  if (url.searchParams.has('start')) sessionStorage.setItem('startGate', '1');
+  // A fresh sign-in shows the free notice again.
+  if (url.searchParams.has('start')) sessionStorage.removeItem('freeSeen');
   if (paid !== null || url.searchParams.has('start')) {
     url.searchParams.delete('start');
     url.searchParams.delete('paid');
     history.replaceState(null, '', url);
   }
-  if (!state?.signedIn || $('pay-dialog').open) return;
+  if (!state?.signedIn) return;
+  if (state.chapter.paid && $('pay-dialog').open && !$('pay-ask').hidden) $('pay-dialog').close();
+  if ($('pay-dialog').open || $('tour-dialog').open) return;
   if (paid !== null) {
-    sessionStorage.removeItem('startGate');
     return paid === '1' && state.chapter.paid
       ? payNote('Payment received', 'Thank you. Your chapter is a founding chapter for the spring 2027 term.')
-      : payNote("We couldn't confirm the payment", 'Nothing was changed. You can try again from Settings.');
+      : payNote("We couldn't confirm the payment", 'Nothing was charged twice and nothing was changed. Close this to try again.');
   }
-  if (!sessionStorage.getItem('startGate')) return;
-  sessionStorage.removeItem('startGate');
-  if (state.chapter.paid) return;
+  if (state.chapter.paid || (!state.payUrl && sessionStorage.getItem('freeSeen'))) return showTour();
   $('pay-test').hidden = !(state.payUrl && state.payTest);
+  $('pay-stripe').hidden = !state.payUrl;
+  $('pay-go').textContent = state.payUrl ? 'Continue to payment · $50' : 'Pay $50';
   $('pay-ask').hidden = false;
   $('pay-free').hidden = true;
   $('pay-dialog').showModal();
@@ -352,6 +365,50 @@ $('pay-go').onclick = () => {
 $('pay-close').onclick = () => $('pay-dialog').close();
 // The first step has no way out except the button; the notice closes with X or Esc.
 $('pay-dialog').addEventListener('cancel', (e) => { if (!$('pay-ask').hidden) e.preventDefault(); });
+$('pay-dialog').addEventListener('close', () => {
+  if (!state?.signedIn) return;
+  if (!state.payUrl && !state.chapter.paid) sessionStorage.setItem('freeSeen', '1');
+  showStartGate(); // back to the gate if the chapter still has to pay, otherwise on to the tour
+});
+// Coming back with the browser's Back button (from Stripe, say) must not get around the gate.
+window.addEventListener('pageshow', (e) => { if (e.persisted) refresh().then(showStartGate).catch(() => {}); });
+
+// ---------- First-visit tour: one step per section ----------
+
+const TOUR = [
+  ['overview', 'Overview', 'Your chapter at a glance. Start the end-of-term check-in here, and change the questions each role is asked before you send it. Below are the role cards and any questions waiting for the advisor.'],
+  ['cards', 'Role cards', 'One card per officer role, written by the officer who held it. See how far each check-in has got, open a card, edit its questions or delete it.'],
+  ['questions', 'Questions', 'When an officer asks something no card answers, it goes to your graduate advisor. Questions still waiting and every saved answer are listed here.'],
+  ['officers', 'Officers', 'Add your officers and your graduate advisor, and mark each officer as incoming or outgoing. This is also where you see who can receive messages.'],
+  ['settings', 'Settings', 'Your chapter name, the Google Drive connection, how messages are sent, and payment. You can open this tour again from here.'],
+];
+const tourKey = () => 'tour:' + (state.chapter.email || 'demo');
+let tourAt = 0;
+function tourStep(i) {
+  tourAt = i;
+  const [page, title, text] = TOUR[i];
+  if (location.hash !== '#' + page) location.hash = page; // the section shows behind the tour
+  $('tour-count').textContent = `Section ${i + 1} of ${TOUR.length}`;
+  $('tour-title').textContent = title;
+  $('tour-text').textContent = text;
+  $('tour-back').hidden = i === 0;
+  $('tour-next').textContent = i === TOUR.length - 1 ? 'Done' : 'Next';
+}
+function showTour(force) {
+  if (!state?.signedIn || $('tour-dialog').open || (!force && localStorage.getItem(tourKey()))) return;
+  localStorage.setItem(tourKey(), '1'); // shown once, even if the page is closed halfway through
+  tourStep(0);
+  $('tour-dialog').showModal();
+  $('tour-next').focus();
+}
+// Remembered at once, so a quick reload doesn't bring the tour back.
+const endTour = () => { localStorage.setItem(tourKey(), '1'); $('tour-dialog').close(); };
+$('tour-next').onclick = () => (tourAt < TOUR.length - 1 ? tourStep(tourAt + 1) : endTour());
+$('tour-back').onclick = () => tourStep(tourAt - 1);
+$('tour-skip').onclick = endTour;
+$('tour-dialog').addEventListener('close', () => { localStorage.setItem(tourKey(), '1'); location.hash = 'overview'; });
+$('tour-again').onclick = () => showTour(true);
+
 $('signout').onclick = async () => { await api('POST', '/auth/signout'); refresh(); };
 window.addEventListener('hashchange', () => { if (state?.signedIn) showPage(); });
 
@@ -483,13 +540,25 @@ $('cards').onclick = (e) => {
     return;
   }
   const id = e.target.closest('[data-questions]')?.dataset.questions;
-  if (!id) return;
-  editing = state.cards.find((c) => c.id === id);
+  if (id) openQuestions(state.cards.find((c) => c.id === id));
+};
+function openQuestions(card) {
+  editing = card;
   $('q-title').textContent = `${editing.role} check-in questions`;
   $('q-error').textContent = '';
   $('q-fields').innerHTML = state.sectionTitles.map((t, i) => `
     <label>${esc(t)}<textarea name="q${i}" rows="2" maxlength="300">${esc(editing.questions[i])}</textarea></label>`).join('');
   $('q-dialog').showModal();
+}
+// From the check-in card: the role's card is made first if it isn't there yet.
+$('checkin-roles').onclick = async (e) => {
+  const role = e.target.closest('[data-questions-role]')?.dataset.questionsRole;
+  if (!role) return;
+  const find = () => state.cards.find((c) => c.role.toLowerCase() === role.toLowerCase());
+  try {
+    if (!find()) { await api('POST', '/api/cards', { role }); await refresh(); }
+    openQuestions(find());
+  } catch (err) { $('checkin-note').textContent = err.message; $('checkin-note').className = 'error'; }
 };
 $('q-cancel').onclick = () => $('q-dialog').close();
 $('q-form').onsubmit = async (e) => {
@@ -503,5 +572,5 @@ $('q-form').onsubmit = async (e) => {
 };
 
 refresh().then(showStartGate).finally(endSplash);
-setInterval(() => { if (!document.hidden && !$('q-dialog').open && !$('del-dialog').open && !$('pay-dialog').open) refresh().catch(() => {}); }, 3000);
+setInterval(() => { if (!document.hidden && !$('q-dialog').open && !$('del-dialog').open && !$('pay-dialog').open && !$('tour-dialog').open) refresh().catch(() => {}); }, 3000);
 setInterval(() => { if (!document.hidden) pollThread(); }, 1200);
