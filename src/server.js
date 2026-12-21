@@ -289,7 +289,8 @@ app.post('/api/checkin/start', admin, wrap(async (req, res) => {
 
 app.post('/api/demo/seed', admin, wrap(async (req, res) => {
   if (req.chapter.storage !== 'local' && !demoLogin) return res.status(403).json({ error: 'Demo data is turned off.' });
-  if (provider !== 'inapp') return res.status(400).json({ error: 'The demo officers have made-up phone numbers, so they only work with the demo phone.' });
+  // On Telegram each demo officer connects through their own link, so the made-up numbers don't matter.
+  if (provider === 'twilio') return res.status(400).json({ error: 'The demo officers have made-up phone numbers, so they can\'t receive real texts.' });
   await seedDemo(req.chapter);
   res.json({ ok: true });
 }));

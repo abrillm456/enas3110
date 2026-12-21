@@ -49,7 +49,8 @@ const shortDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US
 const fmtDate = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const isDemo = () => state.chapter.storage !== 'google';
 const demoPhone = () => state.provider === 'inapp';
-const seedLink = () => (state.demoLogin && demoPhone() ? `<button class="link" data-seed>Load the demo officers</button>` : '');
+// Demo officers have made-up numbers. On Telegram they connect by link, so they still work there.
+const seedLink = () => (state.demoLogin && state.provider !== 'twilio' ? `<button class="link" data-seed>Load the demo officers</button>` : '');
 
 function render() {
   $('signin').hidden = state.signedIn;
