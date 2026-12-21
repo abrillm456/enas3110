@@ -115,12 +115,14 @@ With real SMS on (the three `TWILIO_*` variables), Eutaktos sends nothing to a n
 
 ## Desktop app
 
-The same app, wrapped in Electron, opens already connected to the chapter's Google Drive, with no sign-in and no server to host.
+The same app, wrapped in Electron, runs on the person's own computer with no server to host. Each person signs in with their own Google account, and their role cards go in their own Drive. Texting uses the in-app phone panel.
 
-1. Run `npm start` and sign in with Google once on this computer.
+1. Put `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`.
 2. Run `npm run desktop` to try it, or `npm run dist:mac` to build the installers into `dist-desktop/` (one `.dmg` for Apple Silicon, one for Intel).
 
-The build copies this computer's Google connection into the app (`desktop-bundle/`, never committed). Anyone who has the app can read and change the files Eutaktos created in that Drive, so share it only with people you trust. While the Google project is in testing mode the connection expires after 7 days: sign in again and rebuild.
+Google refuses to show its sign-in page inside an app window, so **Sign in with Google** opens the person's browser. When they finish there, the app carries on by itself. Google sends them back to `http://localhost:3000/auth/google/callback`, which must be listed under the Google client's authorized redirect URIs. If another program is using port 3000, the app opens with the demo chapter only.
+
+The build carries the Google client secret (`desktop-bundle/`, never committed) but nobody's Drive connection and no chapter data. While the Google project is in testing mode, only its listed test users can sign in and each connection expires after 7 days.
 
 The app is not signed by Apple. The first time, the person opening it goes to System Settings, Privacy & Security, and chooses Open Anyway.
 

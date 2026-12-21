@@ -16,6 +16,21 @@ app.set('trust proxy', 1);
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
+// In the desktop app nobody signs in with a cookie, so a web page open in the person's browser
+// must not be able to send requests to it. Only the app's own pages may.
+if (process.env.DESKTOP_APP === '1') {
+  const port = process.env.PORT || 3000;
+  const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    const foreign = (origin && !hosts.has(origin.replace(/^https?:\/\//, ''))) || req.headers['sec-fetch-site'] === 'cross-site';
+    // Coming back from Google's sign-in page is the one cross-site visit that is expected.
+    const returning = req.method === 'GET' && req.path === '/auth/google/callback';
+    if (!hosts.has(req.headers.host) || (foreign && !returning)) return res.status(403).send('Not allowed.');
+    next();
+  });
+}
+
 const demoLogin = process.env.DEMO_LOGIN !== 'off';
 const secure = baseUrl().startsWith('https');
 
@@ -34,7 +49,15 @@ const STRIPE_API = (process.env.STRIPE_API_URL || 'https://api.stripe.com').repl
 /** Names a chapter to Stripe without exposing anything a stranger could use. Letters, digits and _ only. */
 const payRef = (chapterId) => `${chapterId}_${sign('pay:' + chapterId).slice(0, 24)}`;
 
-const signIn = (res, chapterId) => setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
+// The desktop app (electron/main.cjs) serves one person on their own computer. Google sign-in
+// happens in their browser, not in the app's window, so the signed-in chapter is kept in the
+// database, where both can see it, instead of in a cookie.
+const desktop = process.env.DESKTOP_APP === '1';
+
+async function signIn(res, chapterId) {
+  if (desktop) return run("INSERT OR REPLACE INTO meta (key, value) VALUES ('desktop_chapter', ?)", String(chapterId));
+  setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
+}
 
 async function cookieChapter(req) {
   const [id, mac] = (cookies(req).sid || '').split('.');
@@ -43,12 +66,12 @@ async function cookieChapter(req) {
   return (await get('SELECT * FROM chapters WHERE id = ?', Number(id))) || null;
 }
 
-// The desktop app ships already connected to one chapter's Drive (see electron/main.cjs),
-// so whoever opens it is that chapter's admin without signing in.
-const bundledEmail = process.env.BUNDLED_CHAPTER_EMAIL;
-const bundledChapter = async () => (bundledEmail && (await get('SELECT * FROM chapters WHERE google_email = ?', bundledEmail))) || null;
+async function desktopChapter() {
+  const row = await get("SELECT value FROM meta WHERE key = 'desktop_chapter'");
+  return (row && (await get('SELECT * FROM chapters WHERE id = ?', Number(row.value)))) || null;
+}
 
-const currentChapter = async (req) => (await cookieChapter(req)) || (await bundledChapter());
+const currentChapter = (req) => (desktop ? desktopChapter() : cookieChapter(req));
 
 async function admin(req, res, next) {
   req.chapter = await currentChapter(req);
@@ -60,6 +83,10 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 
 // ---------- Sign-in ----------
 
+/** The page the person's browser shows after the desktop app sent them to Google. */
+const desktopNote = (title, text) => `<!doctype html><meta charset="utf-8"><title>Eutaktos</title><link rel="stylesheet" href="/style.css">
+<main style="max-width:28rem;margin:18vh auto;padding:0 1.5rem;text-align:center"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p></main>`;
+
 app.post('/auth/demo', async (req, res) => {
   if (!demoLogin) return res.status(403).json({ error: 'The demo login is turned off.' });
   // Each visitor gets their own demo chapter, so people trying the public link
@@ -67,7 +94,7 @@ app.post('/auth/demo', async (req, res) => {
   const current = await currentChapter(req);
   if (current?.storage === 'local') return res.json({ ok: true });
   const { lastInsertRowid } = await run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
-  signIn(res, lastInsertRowid);
+  await signIn(res, lastInsertRowid);
   res.json({ ok: true });
 });
 
@@ -79,10 +106,11 @@ app.get('/auth/google', (req, res) => {
 });
 
 app.get('/auth/google/callback', wrap(async (req, res) => {
-  if (!req.query.code || req.query.state !== cookies(req).oauth_state) return res.redirect('/?error=signin');
+  const failed = (kind, text) => (desktop ? res.send(desktopNote('Sign-in did not finish', text)) : res.redirect('/?error=' + kind));
+  if (!req.query.code || req.query.state !== cookies(req).oauth_state) return failed('signin', 'Go back to the Eutaktos app and try again.');
   const g = await exchangeCode(String(req.query.code));
   // Without the Drive permission nothing can be written, so ask again instead of half signing in.
-  if (!g.driveAllowed) return res.redirect('/?error=drive');
+  if (!g.driveAllowed) return failed('drive', 'Eutaktos needs the Google Drive permission to keep the role cards. Go back to the app, sign in again and leave that box ticked.');
   let ch = await get('SELECT * FROM chapters WHERE google_email = ?', g.email);
   if (!ch) {
     const { lastInsertRowid } = await run("INSERT INTO chapters (token, name, storage, google_email) VALUES (?, 'My chapter', 'google', ?)", newToken(), g.email);
@@ -91,11 +119,13 @@ app.get('/auth/google/callback', wrap(async (req, res) => {
   // Google only sends a refresh token on first consent; keep the old one otherwise.
   await run('UPDATE chapters SET access_token = ?, token_expiry = ?, refresh_token = COALESCE(?, refresh_token) WHERE id = ?', g.access_token, g.expiry, g.refresh_token || null, ch.id);
   await ensureChapterFiles(await get('SELECT * FROM chapters WHERE id = ?', ch.id));
-  signIn(res, ch.id);
+  await signIn(res, ch.id);
+  if (desktop) return res.send(desktopNote('You are signed in', 'Go back to the Eutaktos app. You can close this tab.'));
   res.redirect('/?start=1');
 }));
 
-app.post('/auth/signout', (req, res) => {
+app.post('/auth/signout', async (req, res) => {
+  if (desktop) await run("DELETE FROM meta WHERE key = 'desktop_chapter'");
   setCookie(res, 'sid', '', 0);
   res.json({ ok: true });
 });

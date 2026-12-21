@@ -134,5 +134,5 @@ Each change takes effect after the service restarts, about a minute.
 - **Google sign-in is in testing mode.** Only Google accounts added as test users in the Google Cloud console can sign in, and the Drive connection expires after 7 days. Anyone else should use the demo chapter.
 - **Stripe is test mode only.** Taking real money would need Stripe to verify an identity and a bank account.
 - **Not yet run against the real Telegram or Stripe.** Step 5 is that run.
-- **The desktop app is older.** The installers were built before these changes and do not include Telegram, Stripe or the empty Treasurer card.
+- **The desktop app texts through the in-app phone panel only.** It does not use Telegram or Stripe. Each person signs in to it with their own Google account.
 - **Never commit** `.env`, `data/`, `desktop-bundle/` or `dist-desktop/`. They hold secrets and one teammate's Drive access, and git already ignores them.
