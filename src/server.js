@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { get, all, run, newToken, sessionSecret, SECTION_TITLES, DEFAULT_QUESTIONS, cardQuestions } from './db.js';
 import { provider, thread, clearThread, validTwilioSignature, canText, consentRequired, submitOptIn } from './messaging.js';
 import { handleIncoming, sendWelcome, startCheckin } from './conversation.js';
+import { webhookSecret, botUsername, botLink, personLink } from './telegram.js';
+import { onTelegramUpdate, startTelegram } from './telegram-bot.js';
 import { ensureChapterFiles, ensureCard, deleteCard, cardUrl, answersUrl, folderUrl, cardTitle, cardByline, SHEET_HEADER } from './drive.js';
 import { googleEnabled, authUrl, exchangeCode } from './google.js';
 import { seedDemo } from './seed.js';
@@ -13,6 +15,21 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
+
+// In the desktop app nobody signs in with a cookie, so a web page open in the person's browser
+// must not be able to send requests to it. Only the app's own pages may.
+if (process.env.DESKTOP_APP === '1') {
+  const port = process.env.PORT || 3000;
+  const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    const foreign = (origin && !hosts.has(origin.replace(/^https?:\/\//, ''))) || req.headers['sec-fetch-site'] === 'cross-site';
+    // Coming back from Google's sign-in page is the one cross-site visit that is expected.
+    const returning = req.method === 'GET' && req.path === '/auth/google/callback';
+    if (!hosts.has(req.headers.host) || (foreign && !returning)) return res.status(403).send('Not allowed.');
+    next();
+  });
+}
 
 const demoLogin = process.env.DEMO_LOGIN !== 'off';
 const secure = baseUrl().startsWith('https');
@@ -27,7 +44,20 @@ const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';'
 function setCookie(res, name, value, maxAge) {
   res.append('Set-Cookie', `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
 }
-const signIn = (res, chapterId) => setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
+const { STRIPE_PAYMENT_LINK: STRIPE_LINK, STRIPE_SECRET_KEY: STRIPE_KEY } = process.env;
+const STRIPE_API = (process.env.STRIPE_API_URL || 'https://api.stripe.com').replace(/\/$/, '');
+/** Names a chapter to Stripe without exposing anything a stranger could use. Letters, digits and _ only. */
+const payRef = (chapterId) => `${chapterId}_${sign('pay:' + chapterId).slice(0, 24)}`;
+
+// The desktop app (electron/main.cjs) serves one person on their own computer. Google sign-in
+// happens in their browser, not in the app's window, so the signed-in chapter is kept in the
+// database, where both can see it, instead of in a cookie.
+const desktop = process.env.DESKTOP_APP === '1';
+
+async function signIn(res, chapterId) {
+  if (desktop) return run("INSERT OR REPLACE INTO meta (key, value) VALUES ('desktop_chapter', ?)", String(chapterId));
+  setCookie(res, 'sid', `${chapterId}.${sign(chapterId)}`, 60 * 60 * 24 * 30);
+}
 
 async function cookieChapter(req) {
   const [id, mac] = (cookies(req).sid || '').split('.');
@@ -36,12 +66,12 @@ async function cookieChapter(req) {
   return (await get('SELECT * FROM chapters WHERE id = ?', Number(id))) || null;
 }
 
-// The desktop app ships already connected to one chapter's Drive (see electron/main.cjs),
-// so whoever opens it is that chapter's admin without signing in.
-const bundledEmail = process.env.BUNDLED_CHAPTER_EMAIL;
-const bundledChapter = async () => (bundledEmail && (await get('SELECT * FROM chapters WHERE google_email = ?', bundledEmail))) || null;
+async function desktopChapter() {
+  const row = await get("SELECT value FROM meta WHERE key = 'desktop_chapter'");
+  return (row && (await get('SELECT * FROM chapters WHERE id = ?', Number(row.value)))) || null;
+}
 
-const currentChapter = async (req) => (await cookieChapter(req)) || (await bundledChapter());
+const currentChapter = (req) => (desktop ? desktopChapter() : cookieChapter(req));
 
 async function admin(req, res, next) {
   req.chapter = await currentChapter(req);
@@ -53,6 +83,10 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 
 // ---------- Sign-in ----------
 
+/** The page the person's browser shows after the desktop app sent them to Google. */
+const desktopNote = (title, text) => `<!doctype html><meta charset="utf-8"><title>Eutaktos</title><link rel="stylesheet" href="/style.css">
+<main style="max-width:28rem;margin:18vh auto;padding:0 1.5rem;text-align:center"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p></main>`;
+
 app.post('/auth/demo', async (req, res) => {
   if (!demoLogin) return res.status(403).json({ error: 'The demo login is turned off.' });
   // Each visitor gets their own demo chapter, so people trying the public link
@@ -60,7 +94,7 @@ app.post('/auth/demo', async (req, res) => {
   const current = await currentChapter(req);
   if (current?.storage === 'local') return res.json({ ok: true });
   const { lastInsertRowid } = await run("INSERT INTO chapters (token, name, storage) VALUES (?, 'Demo Chapter', 'local')", newToken());
-  signIn(res, lastInsertRowid);
+  await signIn(res, lastInsertRowid);
   res.json({ ok: true });
 });
 
@@ -72,10 +106,11 @@ app.get('/auth/google', (req, res) => {
 });
 
 app.get('/auth/google/callback', wrap(async (req, res) => {
-  if (!req.query.code || req.query.state !== cookies(req).oauth_state) return res.redirect('/?error=signin');
+  const failed = (kind, text) => (desktop ? res.send(desktopNote('Sign-in did not finish', text)) : res.redirect('/?error=' + kind));
+  if (!req.query.code || req.query.state !== cookies(req).oauth_state) return failed('signin', 'Go back to the Eutaktos app and try again.');
   const g = await exchangeCode(String(req.query.code));
   // Without the Drive permission nothing can be written, so ask again instead of half signing in.
-  if (!g.driveAllowed) return res.redirect('/?error=drive');
+  if (!g.driveAllowed) return failed('drive', 'Eutaktos needs the Google Drive permission to keep the role cards. Go back to the app, sign in again and leave that box ticked.');
   let ch = await get('SELECT * FROM chapters WHERE google_email = ?', g.email);
   if (!ch) {
     const { lastInsertRowid } = await run("INSERT INTO chapters (token, name, storage, google_email) VALUES (?, 'My chapter', 'google', ?)", newToken(), g.email);
@@ -84,11 +119,13 @@ app.get('/auth/google/callback', wrap(async (req, res) => {
   // Google only sends a refresh token on first consent; keep the old one otherwise.
   await run('UPDATE chapters SET access_token = ?, token_expiry = ?, refresh_token = COALESCE(?, refresh_token) WHERE id = ?', g.access_token, g.expiry, g.refresh_token || null, ch.id);
   await ensureChapterFiles(await get('SELECT * FROM chapters WHERE id = ?', ch.id));
-  signIn(res, ch.id);
+  await signIn(res, ch.id);
+  if (desktop) return res.send(desktopNote('You are signed in', 'Go back to the Eutaktos app. You can close this tab.'));
   res.redirect('/?start=1');
 }));
 
-app.post('/auth/signout', (req, res) => {
+app.post('/auth/signout', async (req, res) => {
+  if (desktop) await run("DELETE FROM meta WHERE key = 'desktop_chapter'");
   setCookie(res, 'sid', '', 0);
   res.json({ ok: true });
 });
@@ -103,7 +140,7 @@ app.get('/api/state', async (req, res) => {
   // Independent reads run together: with Turso each one is a network round trip, and this page is polled.
   const [people, checkins, cardRows, sections, answers, waiting, savedCheckin, savedAdvisor] = await Promise.all([
     // Consent is matched by phone number. Only people on this chapter's own list are shown.
-    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, c.consented_at AS consent_at,
+    all(`SELECT p.id, p.name, p.phone, p.role, p.is_advisor, p.is_outgoing, p.telegram_id IS NOT NULL AS on_telegram, c.consented_at AS consent_at,
         CASE WHEN c.phone IS NULL THEN 'none' WHEN c.revoked_at IS NOT NULL THEN 'stopped' ELSE 'yes' END AS consent
       FROM people p LEFT JOIN sms_consent c ON c.phone = p.phone
       WHERE p.chapter_id = ? ORDER BY p.is_advisor, p.role, p.is_outgoing DESC, p.name`, ch.id),
@@ -128,8 +165,11 @@ app.get('/api/state', async (req, res) => {
       checkin: checkin ? { status: checkin.status, at: questions.slice(0, checkin.q_index + 1).filter(Boolean).length, of: questions.filter(Boolean).length } : null,
     };
   });
+  // With Telegram, each person connects through their own link to the bot.
+  const telegram = provider === 'telegram' ? { bot: await botUsername(), url: await botLink() } : null;
+  if (telegram) for (const p of people) p.telegram_link = p.on_telegram ? null : await personLink(p.id);
   res.json({
-    signedIn: true, ...config,
+    signedIn: true, ...config, telegram,
     chapter: {
       name: ch.name, storage: ch.storage, email: ch.google_email, paid: Boolean(ch.paid),
       folderUrl: folderUrl(ch), answersUrl: answersUrl(ch), syncError: ch.sync_error,
@@ -138,7 +178,7 @@ app.get('/api/state', async (req, res) => {
     savedThisTerm: { checkin: savedCheckin.n, advisor: savedAdvisor.n },
     eutaktosNumber: provider === 'twilio' ? process.env.TWILIO_PHONE_NUMBER : null,
     consentRequired, smsUrl: baseUrl() + '/sms',
-    stripeLink: process.env.STRIPE_PAYMENT_LINK || null,
+    payUrl: payUrl(ch), payTest: /\/test_/.test(STRIPE_LINK || ''),
   });
 });
 
@@ -237,7 +277,12 @@ app.post('/api/checkin/start', admin, wrap(async (req, res) => {
   const textable = await Promise.all(outgoing.map((p) => canText(p.phone)));
   const skipped = outgoing.filter((p, i) => !textable[i]).map((p) => p.name);
   const started = await startCheckin(req.chapter);
-  if (!started && skipped.length) return res.status(400).json({ error: `Nothing was sent. ${skipped.join(', ')} ${skipped.length === 1 ? "hasn't" : "haven't"} opted in to texts yet. Send ${skipped.length === 1 ? 'them' : 'each of them'} the link under Settings, Texting.` });
+  if (!started && skipped.length) {
+    const one = skipped.length === 1;
+    return res.status(400).json({ error: provider === 'telegram'
+      ? `Nothing was sent. ${skipped.join(', ')} ${one ? "hasn't" : "haven't"} connected to the Telegram bot yet. Send ${one ? 'them their' : 'each of them their'} link from the Officers page.`
+      : `Nothing was sent. ${skipped.join(', ')} ${one ? "hasn't" : "haven't"} opted in to texts yet. Send ${one ? 'them' : 'each of them'} the link under Settings, Texting.` });
+  }
   if (!started) return res.status(400).json({ error: 'No one is marked as outgoing yet. On the Officers page, set an officer\'s status to Outgoing.' });
   res.json({ ok: true, started, skipped });
 }));
@@ -307,6 +352,50 @@ app.post('/webhooks/twilio', (req, res) => {
   res.type('text/xml').send('<Response/>');
 });
 
+// ---------- Telegram webhook ----------
+
+// Telegram repeats the secret set in startTelegram() on every call. Answer straight away
+// and handle the message after, so a slow Drive call never makes Telegram send it twice.
+app.post('/webhooks/telegram', (req, res) => {
+  const given = String(req.get('X-Telegram-Bot-Api-Secret-Token') || '');
+  const ok = provider === 'telegram' && given.length === webhookSecret.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(webhookSecret));
+  if (!ok) return res.status(403).send('Forbidden');
+  res.json({ ok: true });
+  onTelegramUpdate(req.body).catch((err) => console.error('Telegram update failed:', err));
+});
+
+// ---------- Payment (Stripe Payment Link) ----------
+
+// The pink "Pay" button opens STRIPE_PAYMENT_LINK with a reference to the chapter. In
+// Stripe, the link's "After payment" setting must send people back to
+//   <APP_BASE_URL>/paid?session_id={CHECKOUT_SESSION_ID}
+// With STRIPE_SECRET_KEY set, the payment is confirmed with Stripe before the chapter is
+// marked as paid. Without it the return alone is trusted, which is only fit for a demo.
+function payUrl(ch) {
+  if (!STRIPE_LINK || ch.paid) return null;
+  return STRIPE_LINK + (STRIPE_LINK.includes('?') ? '&' : '?') + 'client_reference_id=' + payRef(ch.id);
+}
+
+async function paidChapterId(sessionId, signedInId) {
+  if (!/^cs_[A-Za-z0-9_]+$/.test(sessionId)) return null;
+  if (!STRIPE_KEY) return signedInId;
+  const res = await fetch(`${STRIPE_API}/v1/checkout/sessions/${sessionId}`, { headers: { Authorization: `Bearer ${STRIPE_KEY}` } });
+  const session = await res.json().catch(() => ({}));
+  if (!res.ok || !['paid', 'no_payment_required'].includes(session.payment_status)) return null;
+  // The reference says which chapter paid, even if the person comes back in another browser.
+  const ref = String(session.client_reference_id || '');
+  const id = Number(ref.split('_')[0]);
+  return Number.isInteger(id) && ref.length === payRef(id).length && crypto.timingSafeEqual(Buffer.from(ref), Buffer.from(payRef(id))) ? id : null;
+}
+
+app.get('/paid', wrap(async (req, res) => {
+  const ch = await currentChapter(req);
+  const id = await paidChapterId(String(req.query.session_id || ''), ch?.id ?? null);
+  if (id == null) return res.redirect('/?paid=0');
+  await run('UPDATE chapters SET paid = 1 WHERE id = ?', id);
+  res.redirect('/?paid=1');
+}));
+
 // ---------- App-hosted role card and answers pages (demo chapter only) ----------
 
 const page = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -355,7 +444,8 @@ const port = Number(process.env.PORT || 3000);
 // HOST=127.0.0.1 keeps the app private to this computer (the desktop app sets it).
 const onListen = () => {
   console.log(`Eutaktos is running at ${baseUrl()}`);
-  console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : 'in-app phone panel'}`);
+  console.log(`  texting: ${provider === 'twilio' ? 'real SMS (Twilio)' : provider === 'telegram' ? 'Telegram bot' : 'in-app phone panel'}`);
+  startTelegram().then((line) => line && console.log('  ' + line)).catch((err) => console.error('Telegram start-up failed:', err));
   console.log(`  sign-in: ${googleEnabled ? 'Google' : 'demo chapter only (set GOOGLE_CLIENT_ID to enable Google)'}`);
 };
 if (process.env.HOST) app.listen(port, process.env.HOST, onListen);

@@ -1,7 +1,7 @@
-// Desktop wrapper. Runs the same Express server inside the app on a private
-// local port and shows it in a window. If the build carries a seed (see
-// scripts/prepare-desktop.mjs), the app opens already connected to that
-// chapter's Google Drive, with no sign-in.
+// Desktop wrapper. Runs the same Express server inside the app on this computer
+// and shows it in a window. Each person signs in with their own Google account:
+// the sign-in page opens in their browser (Google refuses to show it inside an
+// app window) and the app carries on once they are back.
 const { app, BrowserWindow, dialog, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -13,15 +13,20 @@ const seedDir = app.isPackaged
   ? path.join(process.resourcesPath, 'seed')
   : path.join(__dirname, '..', 'desktop-bundle');
 
-let base = null;
+// Google only sends people back to an address registered for the project, and
+// http://localhost:3000 is the registered one. Another port means no Google sign-in.
+const GOOGLE_PORT = 3000;
 
-function freePort() {
+let base = null;
+let local = null; // the same server by number, for the app's own checks
+
+function listenOn(port) {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.on('error', reject);
-    s.listen(0, '127.0.0.1', () => {
-      const { port } = s.address();
-      s.close(() => resolve(port));
+    s.listen(port, '127.0.0.1', () => {
+      const got = s.address().port;
+      s.close(() => resolve(got));
     });
   });
 }
@@ -47,42 +52,55 @@ function readSeedConfig() {
   }
 }
 
-/** Everything the app writes lives in the user's own app-data folder. */
-function prepareData(config) {
-  const dataDir = app.getPath('userData');
-  fs.mkdirSync(dataDir, { recursive: true });
-  const dbPath = path.join(dataDir, 'eutaktos.db');
-  const seedDb = path.join(seedDir, 'eutaktos.db');
-  const marker = path.join(dataDir, 'seed-version');
-  const have = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '';
-  // A newer build replaces the saved copy, so a refreshed Drive connection takes effect.
-  if (fs.existsSync(seedDb) && config.builtAt && have !== config.builtAt) {
-    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath + suffix, { force: true });
-    fs.copyFileSync(seedDb, dbPath);
-    fs.writeFileSync(marker, config.builtAt);
-  }
-  return dbPath;
-}
-
 async function startServer() {
   const config = readSeedConfig();
-  const port = await freePort();
-  base = `http://127.0.0.1:${port}`;
-  // The desktop app always keeps its data in its own local file, never in a hosted database.
+  const port = await listenOn(config.port || GOOGLE_PORT).catch(() => null);
+  const usePort = port || (await listenOn(0));
+  base = `http://localhost:${usePort}`;
+  local = `http://127.0.0.1:${usePort}`;
+  // Everything the app writes lives in the person's own app-data folder, never in a hosted database.
+  const dataDir = app.getPath('userData');
+  fs.mkdirSync(dataDir, { recursive: true });
   delete process.env.TURSO_DATABASE_URL;
   delete process.env.TURSO_AUTH_TOKEN;
   Object.assign(process.env, {
-    PORT: String(port),
+    PORT: String(usePort),
     HOST: '127.0.0.1', // never reachable from other computers on the network
     APP_BASE_URL: base,
-    DATABASE_PATH: prepareData(config),
+    DATABASE_PATH: path.join(dataDir, 'eutaktos.db'),
     MESSAGING_PROVIDER: 'inapp',
-    GOOGLE_CLIENT_ID: config.googleClientId || '',
-    GOOGLE_CLIENT_SECRET: config.googleClientSecret || '',
-    BUNDLED_CHAPTER_EMAIL: config.chapterEmail || '',
+    DESKTOP_APP: '1',
+    // If something else holds the registered port, the app still opens, with the demo chapter only.
+    GOOGLE_CLIENT_ID: port ? config.googleClientId || '' : '',
+    GOOGLE_CLIENT_SECRET: port ? config.googleClientSecret || '' : '',
   });
   await import(pathToFileURL(path.join(__dirname, '..', 'src', 'server.js')).href);
-  await waitFor(base + '/api/state');
+  await waitFor(local + '/api/state');
+}
+
+function getState() {
+  return new Promise((resolve) => {
+    http.get(local + '/api/state', (res) => {
+      let body = '';
+      res.on('data', (d) => { body += d; });
+      res.on('end', () => { try { resolve(JSON.parse(body)); } catch { resolve({}); } });
+    }).on('error', () => resolve({}));
+  });
+}
+
+// After sending the person to Google in their browser, wait for them to come back signed in.
+let watching = null;
+function watchForSignIn() {
+  clearInterval(watching);
+  const until = Date.now() + 10 * 60 * 1000;
+  watching = setInterval(async () => {
+    const state = await getState();
+    if (state.signedIn && state.chapter?.storage === 'google') {
+      clearInterval(watching);
+      const [win] = BrowserWindow.getAllWindows();
+      if (win) { win.loadURL(base + '/?start=1'); win.show(); win.focus(); app.focus({ steal: true }); }
+    } else if (Date.now() > until) clearInterval(watching);
+  }, 1000);
 }
 
 const isOurs = (url) => base && url.startsWith(base + '/');
@@ -102,6 +120,11 @@ app.on('web-contents-created', (event, contents) => {
     return { action: 'deny' };
   });
   contents.on('will-navigate', (e, url) => {
+    if (url.startsWith(base + '/auth/google')) {
+      e.preventDefault();
+      shell.openExternal(url);
+      return watchForSignIn();
+    }
     if (isOurs(url)) return;
     e.preventDefault();
     if (/^https?:\/\//.test(url)) shell.openExternal(url);

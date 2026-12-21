@@ -30,9 +30,9 @@ Every screen and text message follows [design_system.md](design_system.md). The 
 
 Only the administrator sees the web app. Everyone else only texts. While real texting is off, the phone panel on the right stands in for each person's phone, and **Open texts** on the Officers page opens one person's texts in a window of their own (`/text`).
 
-1. On **Overview**, click **Load the demo officers and last year's treasurer card**.
-2. **Check-in:** click **Start check-in**. The phone switches to Maria (outgoing treasurer). Answer two questions, then click **Open role card** next to Treasurer to show the answers with today's date.
-3. **Saved answer:** switch the phone to Dani (the new treasurer) and send `where are last year's reimbursements?` The reply quotes the Treasurer role card.
+1. On **Overview**, click **Load the demo officers**. The Treasurer role card starts empty.
+2. **Check-in:** click **Start check-in**. The phone switches to Maria (outgoing treasurer). Answer the five questions, then click **Open role card** next to Treasurer to show the answers with today's date.
+3. **Saved answer:** switch the phone to Dani (the new treasurer) and send `where are last year's reimbursements?` The reply quotes what Maria just wrote in the Treasurer role card.
 4. **New question:** as Dani, send `do we need insurance for the step show?` It shows under **Waiting for the advisor**. Switch the phone to Dr. Ellis (advisor) and reply. Switch back to Dani and ask again. The saved answer is on the **Questions** page.
 
 With Google sign-in, the role cards are Google Docs in the chapter's Drive, and the app reads them again before every answer. Edit a card in Google Docs, ask the question again, and the reply quotes the new text.
@@ -115,11 +115,34 @@ With real SMS on (the three `TWILIO_*` variables), Eutaktos sends nothing to a n
 
 ## Desktop app
 
-The same app, wrapped in Electron, opens already connected to the chapter's Google Drive, with no sign-in and no server to host.
+The same app, wrapped in Electron, runs on the person's own computer with no server to host. Each person signs in with their own Google account, and their role cards go in their own Drive. Texting uses the in-app phone panel.
 
-1. Run `npm start` and sign in with Google once on this computer.
+1. Put `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in `.env`.
 2. Run `npm run desktop` to try it, or `npm run dist:mac` to build the installers into `dist-desktop/` (one `.dmg` for Apple Silicon, one for Intel).
 
-The build copies this computer's Google connection into the app (`desktop-bundle/`, never committed). Anyone who has the app can read and change the files Eutaktos created in that Drive, so share it only with people you trust. While the Google project is in testing mode the connection expires after 7 days: sign in again and rebuild.
+Google refuses to show its sign-in page inside an app window, so **Sign in with Google** opens the person's browser. When they finish there, the app carries on by itself. Google sends them back to `http://localhost:3000/auth/google/callback`, which must be listed under the Google client's authorized redirect URIs. If another program is using port 3000, the app opens with the demo chapter only.
+
+The build carries the Google client secret (`desktop-bundle/`, never committed) but nobody's Drive connection and no chapter data. While the Google project is in testing mode, only its listed test users can sign in and each connection expires after 7 days.
 
 The app is not signed by Apple. The first time, the person opening it goes to System Settings, Privacy & Security, and chooses Open Anyway.
+
+## Telegram
+
+Messages can go through a Telegram bot in place of SMS. It needs no carrier approval.
+
+1. In Telegram, message **@BotFather**, send `/newbot`, and follow the two prompts. It gives you a token.
+2. On the server set `MESSAGING_PROVIDER=telegram` and `TELEGRAM_BOT_TOKEN=<the token>`. On Render also check that `APP_BASE_URL` is the site's `https://` address. Redeploy. The app registers itself with Telegram when it starts.
+3. A bot can only write to someone after they open it, so each person connects once. On the **Officers** page, click **Copy their link** next to a person and send it to them. Tapping it connects them and sends their welcome message. Or share the bot's general link (Settings, Texting): there the person taps **Share my phone number** and is matched to the officer list by that number.
+
+One Telegram account is one person. Tapping another person's link moves the account to that person, which is handy when a few teammates play the demo roles.
+
+On a laptop (`http://localhost`) the app asks Telegram for new messages instead of receiving them. A bot can do only one or the other, so running locally with the same token takes the bot away from the deployed site until that site restarts. Use a second bot for local work, or set `TELEGRAM_POLLING=off` to send without receiving.
+
+## Payment
+
+The pink **Pay $50** button opens a Stripe Payment Link.
+
+1. In Stripe (test mode is fine), create a Payment Link for $50. Under **After payment**, choose "Don't show confirmation page" and send people to `<APP_BASE_URL>/paid?session_id={CHECKOUT_SESSION_ID}`.
+2. Set `STRIPE_PAYMENT_LINK=<the link>` and `STRIPE_SECRET_KEY=<the secret key, sk_test_...>` on the server.
+
+When the person comes back, the app asks Stripe whether that checkout was paid and by which chapter, then shows **Paid** under Settings. In test mode the card is 4242 4242 4242 4242 with any future date and any three digits. Without `STRIPE_SECRET_KEY` the return alone marks the chapter as paid, which is only fit for a demo. Without `STRIPE_PAYMENT_LINK` the button shows the "free for now" notice.
