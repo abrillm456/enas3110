@@ -113,6 +113,16 @@ With real SMS on (the three `TWILIO_*` variables), Eutaktos sends nothing to a n
 | `public/style.css` | The design system's colors, type and components |
 | `design_system.md` | How Eutaktos looks and sounds |
 
+## Installable web app
+
+The hosted site can be installed like an app. It opens in its own window from the dock or the home screen, and it is still the live site, so Telegram, SMS, Stripe and Google sign-in all work.
+
+- Chrome or Edge: **Settings → Install the app → Install Eutaktos**, or the install icon in the address bar.
+- Safari on a Mac: **File → Add to Dock**.
+- iPhone or iPad: **Share → Add to Home Screen**.
+
+`public/manifest.webmanifest` describes the app and `public/sw.js` is a service worker that stores nothing, so the installed app is never out of date. Installing needs `https` (or `localhost`).
+
 ## Desktop app
 
 The same app, wrapped in Electron, runs on the person's own computer with no server to host. Each person signs in with their own Google account, and their role cards go in their own Drive. Texting uses the in-app phone panel.

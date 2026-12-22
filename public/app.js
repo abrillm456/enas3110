@@ -571,6 +571,36 @@ $('q-form').onsubmit = async (e) => {
   } catch (err) { $('q-error').textContent = err.message; }
 };
 
+// ---------- Installable app ----------
+// Eutaktos can be added to the home screen or the dock, where it opens in its own window.
+// Chrome and Edge offer a button; Safari and iPhone only have a menu item, so those get the steps.
+let installPrompt = null;
+const installed = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function renderInstall() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua);
+  const safari = /Safari/.test(ua) && !/Chrome|Chromium|Edg|Android/.test(ua);
+  $('install-btn').hidden = !installPrompt || installed();
+  $('install-text').textContent = installed() ? 'Eutaktos is installed. You are using the installed app.'
+    : installPrompt ? 'Add Eutaktos to this device. It opens in its own window, like any other app, and always shows the latest version.'
+    : ios ? 'On iPhone or iPad: tap the Share button, then "Add to Home Screen".'
+    : safari ? 'In Safari on a Mac: open the File menu and choose "Add to Dock".'
+    : 'In Chrome or Edge: open the browser menu and choose "Install Eutaktos" (under "Cast, save and share" in Chrome). If you don\'t see it, the app may already be installed.';
+}
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; renderInstall(); });
+window.addEventListener('appinstalled', () => { installPrompt = null; renderInstall(); });
+$('install-btn').onclick = async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  renderInstall();
+};
+renderInstall();
+// The desktop app (Electron) is already an app, so it needs neither the card nor the worker.
+if (/Electron/.test(navigator.userAgent)) $('install-card').hidden = true;
+else if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
 refresh().then(showStartGate).finally(endSplash);
 setInterval(() => { if (!document.hidden && !$('q-dialog').open && !$('del-dialog').open && !$('pay-dialog').open && !$('tour-dialog').open) refresh().catch(() => {}); }, 3000);
 setInterval(() => { if (!document.hidden) pollThread(); }, 1200);
