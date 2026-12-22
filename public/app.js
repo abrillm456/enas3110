@@ -396,28 +396,30 @@ const TOUR = [
   ['settings', '#page-settings > section:nth-of-type(2)', 'Chapter Google Drive', 'The Google account your role cards are kept in. Eutaktos can only open the files it creates there.'],
   ['settings', '#page-settings > section:nth-of-type(3)', 'Texting', 'How messages reach your officers, and who is connected.'],
   ['settings', '#page-settings > section:nth-of-type(4)', 'Payment', "Your chapter's payment for the term."],
+  ['settings', '#install-card', 'Install Eutaktos as an app', 'You can add Eutaktos to your computer or phone. It then opens in its own window from the dock or the home screen, like any other app. The steps for your browser are in this box.'],
   ['settings', '#tour-card', 'That is the tour', 'You can open it again from here at any time.'],
 ];
 const SECTION_NAMES = { overview: 'Overview', cards: 'Role cards', questions: 'Questions', officers: 'Officers', settings: 'Settings' };
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const tourKey = () => 'tour:' + (state.chapter.email || 'demo');
 let tourAt = 0;
+let tourSteps = TOUR;
 let tourTarget = null;
 let tourFrame = 0;
 let spotBox = null; // where the highlight is drawn now: [left, top, width, height]
 
 function tourStep(i) {
   tourAt = i;
-  const [page, selector, title, text] = TOUR[i];
+  const [page, selector, title, text] = tourSteps[i];
   if (location.hash !== '#' + page) { location.hash = page; showPage(); }
   tourTarget = document.querySelector(selector);
   // The block goes near the top of the screen, which leaves the bottom free for the words.
   if (tourTarget) tourTarget.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' });
-  $('tour-count').textContent = `Step ${i + 1} of ${TOUR.length} · ${SECTION_NAMES[page]}`;
+  $('tour-count').textContent = `Step ${i + 1} of ${tourSteps.length} · ${SECTION_NAMES[page]}`;
   $('tour-title').textContent = title;
   $('tour-text').textContent = text;
   $('tour-back').hidden = i === 0;
-  $('tour-next').textContent = i === TOUR.length - 1 ? 'Done' : 'Next';
+  $('tour-next').textContent = i === tourSteps.length - 1 ? 'Done' : 'Next';
   const body = document.querySelector('#tour-dialog .tour');
   body.classList.remove('swap');
   void body.offsetWidth;
@@ -444,6 +446,8 @@ function showTour(force) {
   if (!state?.signedIn || $('tour-dialog').open || (!force && localStorage.getItem(tourKey()))) return;
   localStorage.setItem(tourKey(), '1'); // shown once, even if the page is closed halfway through
   spotBox = null;
+  // A block that isn't offered here is left out (the desktop app has no install box).
+  tourSteps = TOUR.filter(([, selector]) => { const el = document.querySelector(selector); return el && !el.hidden; });
   $('tour-dialog').showModal();
   tourStep(0);
   $('tour-next').focus();
@@ -451,7 +455,7 @@ function showTour(force) {
 }
 // Remembered at once, so a quick reload doesn't bring the tour back.
 const endTour = () => { localStorage.setItem(tourKey(), '1'); $('tour-dialog').close(); };
-$('tour-next').onclick = () => (tourAt < TOUR.length - 1 ? tourStep(tourAt + 1) : endTour());
+$('tour-next').onclick = () => (tourAt < tourSteps.length - 1 ? tourStep(tourAt + 1) : endTour());
 $('tour-back').onclick = () => tourStep(tourAt - 1);
 $('tour-skip').onclick = endTour;
 $('tour-dialog').addEventListener('close', () => {
