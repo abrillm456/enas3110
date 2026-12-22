@@ -262,3 +262,72 @@ a.wordmark:hover { text-decoration: none; }
   .bubble:last-child { animation: fade 150ms ease-out; }
   @keyframes fade { from { opacity: 0; } }
 }
+
+/* ---------- Motion ----------
+   Small and quick: 150ms in, 120ms out, 90ms press. Only transform, opacity, colour and
+   shadow move, so nothing pushes its neighbours. With reduced motion everything rests. */
+.scroll-bar { display: none; }
+#tour-dialog { position: fixed; margin: 0; inset: auto 24px 24px auto; width: min(400px, calc(100vw - 32px)); }
+#tour-dialog.at-top { inset: 24px 24px auto auto; }
+#tour-dialog::backdrop { background: transparent; }
+.tour-spot { position: fixed; z-index: 50; border-radius: 16px; pointer-events: none; box-shadow: 0 0 0 3px var(--pink), 0 0 0 9999px rgba(28, 26, 27, 0.5); }
+.tour-spot[hidden] { display: none; }
+.page > section, .facts { scroll-margin-top: 72px; }
+#tour-dialog .actions { flex-wrap: nowrap; gap: 12px; }
+@media (max-width: 720px) { #tour-dialog, #tour-dialog.at-top { inset: auto 16px 16px 16px; width: auto; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+  @keyframes dim { from { opacity: 0; } }
+  @keyframes grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+  /* Moving to a section: its blocks rise in one after another. */
+  .page.entering > * { animation: rise 360ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
+  .page.entering > :nth-child(2) { animation-delay: 50ms; }
+  .page.entering > :nth-child(3) { animation-delay: 100ms; }
+  .page.entering > :nth-child(4) { animation-delay: 150ms; }
+  .page.entering > :nth-child(5) { animation-delay: 200ms; }
+  .page.entering > :nth-child(n+6) { animation-delay: 250ms; }
+  .page.entering .facts > div { animation: rise 360ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards 300ms; }
+  .page.entering .facts > div:nth-child(2) { animation-delay: 360ms; }
+  .page.entering .facts > div:nth-child(3) { animation-delay: 420ms; }
+
+  /* The sign-in page arrives as the pink opening screen clears. */
+  .signin-body > * { animation: rise 480ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards 900ms; }
+  .signin-body > :nth-child(2) { animation-delay: 980ms; }
+  .signin-body > :nth-child(3) { animation-delay: 1060ms; }
+  .signin-body > :nth-child(n+4) { animation-delay: 1140ms; }
+
+  /* Popups open with a small lift; the tour's words change with a quick fade. */
+  dialog[open] { animation: pop 200ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+  dialog[open]::backdrop { animation: dim 200ms ease-out; }
+  .tour.swap > * { animation: rise 240ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
+  .tour.swap > :nth-child(2) { animation-delay: 40ms; }
+  .tour.swap > :nth-child(n+3) { animation-delay: 80ms; }
+  .pay-list li { animation: rise 320ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards 120ms; }
+  .pay-list li:nth-child(2) { animation-delay: 180ms; }
+  .pay-list li:nth-child(3) { animation-delay: 240ms; }
+  .pay-list li:nth-child(4) { animation-delay: 300ms; }
+  .pill { animation: dim 240ms ease-out; }
+
+  .btn { transition: transform 150ms ease-out, background-color 150ms ease-out, opacity 150ms; }
+  .btn:active { transform: translateY(1px) scale(0.985); transition-duration: 90ms; }
+  .nav a { transition: background-color 150ms ease-out, transform 150ms ease-out; }
+  .list tbody tr { transition: background-color 150ms ease-out; }
+  .card, .facts > div { transition: transform 180ms ease-out, box-shadow 180ms ease-out, border-color 180ms ease-out; }
+
+  /* How far down the page you are, drawn along the top edge. */
+  @supports (animation-timeline: scroll()) {
+    .scroll-bar { display: block; position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 5; background: var(--rose); transform-origin: 0 50%; animation: grow linear both; animation-timeline: scroll(root block); }
+  }
+}
+
+/* Movement under the pointer, for a mouse or trackpad only. */
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .btn:hover { transform: translateY(-1px); }
+  .btn:active { transform: translateY(1px) scale(0.985); }
+  .nav a:hover { transform: translateX(2px); }
+  .card:hover, .facts > div:hover { transform: translateY(-2px); border-color: #D9A9B3; box-shadow: 0 10px 24px rgba(28, 26, 27, 0.08); }
+  .list tbody tr:hover { background: var(--blush); }
+}
