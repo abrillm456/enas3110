@@ -34,9 +34,18 @@ function endSplash() {
 }
 
 const PAGES = ['overview', 'cards', 'questions', 'officers', 'settings'];
+let shownPage = null;
 function showPage() {
   const page = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
   for (const p of PAGES) $('page-' + p).hidden = p !== page;
+  // A section's blocks rise into place when you move to it (not on every refresh).
+  if (page !== shownPage) {
+    shownPage = page;
+    const el = $('page-' + page);
+    el.classList.remove('entering');
+    void el.offsetWidth;
+    el.classList.add('entering');
+  }
   for (const a of document.querySelectorAll('[data-nav]')) {
     if (a.dataset.nav === page) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -373,40 +382,90 @@ $('pay-dialog').addEventListener('close', () => {
 // Coming back with the browser's Back button (from Stripe, say) must not get around the gate.
 window.addEventListener('pageshow', (e) => { if (e.persisted) refresh().then(showStartGate).catch(() => {}); });
 
-// ---------- First-visit tour: one step per section ----------
+// ---------- First-visit tour: a highlight moves from block to block ----------
 
+// [section, the block it points at, title, text]
 const TOUR = [
-  ['overview', 'Overview', 'Your chapter at a glance. Start the end-of-term check-in here, and change the questions each role is asked before you send it. Below are the role cards and any questions waiting for the advisor.'],
-  ['cards', 'Role cards', 'One card per officer role, written by the officer who held it. See how far each check-in has got, open a card, edit its questions or delete it.'],
-  ['questions', 'Questions', 'When an officer asks something no card answers, it goes to your graduate advisor. Questions still waiting and every saved answer are listed here.'],
-  ['officers', 'Officers', 'Add your officers and your graduate advisor, and mark each officer as incoming or outgoing. This is also where you see who can receive messages.'],
-  ['settings', 'Settings', 'Your chapter name, the Google Drive connection, how messages are sent, and payment. You can open this tour again from here.'],
+  ['overview', '#page-overview > section:nth-of-type(1)', 'End-of-term check-in', 'Start here at the end of the term. Each outgoing officer is listed with an Edit questions button, so you can change what a role is asked before you press Start check-in.'],
+  ['overview', '#page-overview > section:nth-of-type(2)', 'Role cards at a glance', 'Every role and how far its card has got. You can open a card from here.'],
+  ['overview', '#page-overview > section:nth-of-type(3)', 'Waiting for the advisor', 'Questions no card could answer. They went to your graduate advisor and have no reply yet.'],
+  ['cards', '#page-cards > section', 'Role cards', 'One card per officer role, written by the officer who held it. Open it, edit its questions or delete it.'],
+  ['questions', '#page-questions > section:nth-of-type(2)', 'Saved answers', 'Every answer the advisor has given, kept for the next officer who asks the same thing.'],
+  ['officers', '#page-officers > section:nth-of-type(1)', 'Your officers', 'Everyone on your list, with their role and whether they are incoming, outgoing or the advisor. You also see here who can receive messages.'],
+  ['officers', '#page-officers > section:nth-of-type(2)', 'Add an officer', 'Add each officer and your graduate advisor here. The role card for a new role is made straight away.'],
+  ['settings', '#page-settings > section:nth-of-type(2)', 'Chapter Google Drive', 'The Google account your role cards are kept in. Eutaktos can only open the files it creates there.'],
+  ['settings', '#page-settings > section:nth-of-type(3)', 'Texting', 'How messages reach your officers, and who is connected.'],
+  ['settings', '#page-settings > section:nth-of-type(4)', 'Payment', "Your chapter's payment for the term."],
+  ['settings', '#install-card', 'Install Eutaktos as an app', 'You can add Eutaktos to your computer or phone. It then opens in its own window from the dock or the home screen, like any other app. The steps for your browser are in this box.'],
+  ['settings', '#tour-card', 'That is the tour', 'You can open it again from here at any time.'],
 ];
+const SECTION_NAMES = { overview: 'Overview', cards: 'Role cards', questions: 'Questions', officers: 'Officers', settings: 'Settings' };
+const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const tourKey = () => 'tour:' + (state.chapter.email || 'demo');
 let tourAt = 0;
+let tourSteps = TOUR;
+let tourTarget = null;
+let tourFrame = 0;
+let spotBox = null; // where the highlight is drawn now: [left, top, width, height]
+
 function tourStep(i) {
   tourAt = i;
-  const [page, title, text] = TOUR[i];
-  if (location.hash !== '#' + page) location.hash = page; // the section shows behind the tour
-  $('tour-count').textContent = `Section ${i + 1} of ${TOUR.length}`;
+  const [page, selector, title, text] = tourSteps[i];
+  if (location.hash !== '#' + page) { location.hash = page; showPage(); }
+  tourTarget = document.querySelector(selector);
+  // The block goes near the top of the screen, which leaves the bottom free for the words.
+  if (tourTarget) tourTarget.scrollIntoView({ block: 'start', behavior: calm() ? 'auto' : 'smooth' });
+  $('tour-count').textContent = `Step ${i + 1} of ${tourSteps.length} · ${SECTION_NAMES[page]}`;
   $('tour-title').textContent = title;
   $('tour-text').textContent = text;
   $('tour-back').hidden = i === 0;
-  $('tour-next').textContent = i === TOUR.length - 1 ? 'Done' : 'Next';
+  $('tour-next').textContent = i === tourSteps.length - 1 ? 'Done' : 'Next';
+  const body = document.querySelector('#tour-dialog .tour');
+  body.classList.remove('swap');
+  void body.offsetWidth;
+  body.classList.add('swap');
+}
+// Runs while the tour is open: the highlight glides to the current block and follows it as the page scrolls.
+function tourFollow() {
+  if (!$('tour-dialog').open) return;
+  const spot = $('tour-spot');
+  const r = tourTarget?.getBoundingClientRect();
+  if (!r || !r.width) spot.hidden = true;
+  else {
+    const want = [r.left - 6, r.top - 6, r.width + 12, r.height + 12];
+    const ease = calm() || !spotBox ? 1 : 0.2;
+    spotBox = (spotBox || want).map((v, k) => v + (want[k] - v) * ease);
+    Object.assign(spot.style, { left: spotBox[0] + 'px', top: spotBox[1] + 'px', width: spotBox[2] + 'px', height: spotBox[3] + 'px' });
+    spot.hidden = false;
+    // The text sits away from the block it describes.
+    $('tour-dialog').classList.toggle('at-top', r.top > innerHeight - r.bottom);
+  }
+  tourFrame = requestAnimationFrame(tourFollow);
 }
 function showTour(force) {
   if (!state?.signedIn || $('tour-dialog').open || (!force && localStorage.getItem(tourKey()))) return;
   localStorage.setItem(tourKey(), '1'); // shown once, even if the page is closed halfway through
-  tourStep(0);
+  spotBox = null;
+  // A block that isn't offered here is left out (the desktop app has no install box).
+  tourSteps = TOUR.filter(([, selector]) => { const el = document.querySelector(selector); return el && !el.hidden; });
   $('tour-dialog').showModal();
+  tourStep(0);
   $('tour-next').focus();
+  tourFollow();
 }
 // Remembered at once, so a quick reload doesn't bring the tour back.
 const endTour = () => { localStorage.setItem(tourKey(), '1'); $('tour-dialog').close(); };
-$('tour-next').onclick = () => (tourAt < TOUR.length - 1 ? tourStep(tourAt + 1) : endTour());
+$('tour-next').onclick = () => (tourAt < tourSteps.length - 1 ? tourStep(tourAt + 1) : endTour());
 $('tour-back').onclick = () => tourStep(tourAt - 1);
 $('tour-skip').onclick = endTour;
-$('tour-dialog').addEventListener('close', () => { localStorage.setItem(tourKey(), '1'); location.hash = 'overview'; });
+$('tour-dialog').addEventListener('close', () => {
+  localStorage.setItem(tourKey(), '1');
+  cancelAnimationFrame(tourFrame);
+  $('tour-spot').hidden = true;
+  tourTarget = null;
+  location.hash = 'overview';
+  window.scrollTo({ top: 0, behavior: calm() ? 'auto' : 'smooth' });
+});
 $('tour-again').onclick = () => showTour(true);
 
 $('signout').onclick = async () => { await api('POST', '/auth/signout'); refresh(); };
